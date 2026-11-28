@@ -33,14 +33,23 @@ export function niceAxisMax(value: number): number {
     return Math.max(4, Math.ceil(value / 4) * 4);
 }
 
+/** A trailing `Z` or `±HH:MM` / `±HHMM` offset on an ISO-ish timestamp. */
+const TZ_SUFFIX = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
+
 /**
- * Parse a history bucket key into a local Date. Calendar keys (`YYYY-MM-DD`,
- * `YYYY-MM`) are built from their parts rather than `new Date(str)`, which
- * reads them as UTC midnight and shows the previous day west of Greenwich.
+ * Parse a history bucket key into a Date.
+ *
+ * - `24h` keys are instants: the edge groups by
+ *   `strftime('%Y-%m-%d %H:00:00', created_at)` over UTC timestamps, so a key
+ *   without an explicit offset is read as UTC and then shown in local time.
+ * - Calendar keys (`YYYY-MM-DD`, `YYYY-MM`) are labels, not instants: they are
+ *   built from their parts as a local date rather than `new Date(str)`, which
+ *   reads them as UTC midnight and shows the previous day west of Greenwich.
  */
-function parseBucket(dateStr: string, period: AnalyticsPeriod): Date | null {
+export function parseBucketDate(dateStr: string, period: AnalyticsPeriod): Date | null {
     if (period === '24h') {
-        const d = new Date(dateStr.replace(' ', 'T'));
+        const iso = dateStr.trim().replace(' ', 'T');
+        const d = new Date(TZ_SUFFIX.test(iso) ? iso : `${iso}Z`);
         return isNaN(d.getTime()) ? null : d;
     }
     const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(dateStr);
@@ -55,7 +64,7 @@ export function formatBucketLong(dateStr: string, period: AnalyticsPeriod): stri
         const parts = dateStr.split('-');
         return parts.length === 2 ? `Week ${parts[1]}, ${parts[0]}` : dateStr;
     }
-    const d = parseBucket(dateStr, period);
+    const d = parseBucketDate(dateStr, period);
     if (!d) return dateStr;
     if (period === '24h') {
         return d.toLocaleTimeString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -73,7 +82,7 @@ export function formatBucketShort(dateStr: string, period: AnalyticsPeriod): str
         const parts = dateStr.split('-');
         return parts.length === 2 ? `W${parts[1]}` : dateStr;
     }
-    const d = parseBucket(dateStr, period);
+    const d = parseBucketDate(dateStr, period);
     if (!d) return dateStr;
     if (period === '24h') {
         return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });

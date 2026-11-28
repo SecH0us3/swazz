@@ -3,7 +3,7 @@
 // Swazz is licensed under the Business Source License 1.1 (BSL 1.1)
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
     buildAreaPath,
     buildSmoothPath,
@@ -12,6 +12,7 @@ import {
     formatDuration,
     niceAxisMax,
     normalizeSeverity,
+    parseBucketDate,
     pickTickIndices,
 } from './analyticsChartUtils';
 
@@ -87,5 +88,61 @@ describe('analyticsChartUtils', () => {
         expect(buildSmoothPath([{ x: 0, y: 10 }, { x: 30, y: 0 }])).toBe('M 0 10 C 10 10, 20 0, 30 0');
         expect(buildAreaPath([{ x: 0, y: 10 }, { x: 30, y: 0 }], 50)).toBe('M 0 10 C 10 10, 20 0, 30 0 L 30 50 L 0 50 Z');
         expect(buildAreaPath([], 50)).toBe('');
+    });
+});
+
+describe('parseBucketDate across time zones', () => {
+    const originalTz = process.env.TZ;
+    afterEach(() => {
+        // Node re-reads TZ on assignment, so restoring it resets local time for later tests.
+        if (originalTz === undefined) delete process.env.TZ;
+        else process.env.TZ = originalTz;
+    });
+
+    const zones = [
+        // zone, local hour of 2026-11-28 13:00 UTC, local date of that instant
+        { tz: 'America/Los_Angeles', hour: 5, date: 28 },  // UTC-8 in November
+        { tz: 'Asia/Tokyo', hour: 22, date: 28 },          // UTC+9
+        { tz: 'UTC', hour: 13, date: 28 },
+    ];
+
+    for (const { tz, hour, date } of zones) {
+        it(`reads offset-less 24h buckets as UTC in ${tz}`, () => {
+            process.env.TZ = tz;
+            const d = parseBucketDate('2026-11-28 13:00:00', '24h');
+            expect(d?.getTime()).toBe(Date.UTC(2026, 10, 28, 13));
+            expect(d?.getHours()).toBe(hour);
+            expect(d?.getDate()).toBe(date);
+            // The tooltip label is rendered from that UTC instant in local time.
+            expect(formatBucketLong('2026-11-28 13:00:00', '24h')).toBe(
+                new Date(Date.UTC(2026, 10, 28, 13)).toLocaleTimeString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+            );
+        });
+
+        it(`keeps calendar buckets on their own date in ${tz}`, () => {
+            process.env.TZ = tz;
+            const day = parseBucketDate('2026-07-01', '30d');
+            expect([day?.getFullYear(), day?.getMonth(), day?.getDate()]).toEqual([2026, 6, 1]);
+            const month = parseBucketDate('2026-03', '12m');
+            expect([month?.getFullYear(), month?.getMonth(), month?.getDate()]).toEqual([2026, 2, 1]);
+        });
+    }
+
+    it('crosses the local date line west and east of UTC', () => {
+        process.env.TZ = 'America/Los_Angeles';
+        expect(parseBucketDate('2026-11-28 03:00:00', '24h')?.getDate()).toBe(27);
+        process.env.TZ = 'Asia/Tokyo';
+        expect(parseBucketDate('2026-11-28 20:00:00', '24h')?.getDate()).toBe(29);
+    });
+
+    it('respects an explicit offset instead of adding Z', () => {
+        expect(parseBucketDate('2026-11-28T13:00:00Z', '24h')?.getTime()).toBe(Date.UTC(2026, 10, 28, 13));
+        expect(parseBucketDate('2026-11-28 13:00:00+02:00', '24h')?.getTime()).toBe(Date.UTC(2026, 10, 28, 11));
+        expect(parseBucketDate('2026-11-28 13:00:00-0500', '24h')?.getTime()).toBe(Date.UTC(2026, 10, 28, 18));
+    });
+
+    it('returns null for unparseable 24h buckets', () => {
+        expect(parseBucketDate('not a date', '24h')).toBeNull();
+        expect(parseBucketDate('', '24h')).toBeNull();
     });
 });
