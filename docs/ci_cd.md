@@ -25,6 +25,8 @@ Before wiring Swazz into a pipeline you need:
 3. **The `swazz-engine` binary** — built from source (Go 1.26+) or pulled from a [GitHub Release](https://github.com/SecH0us3/swazz/releases).
 4. **A license key with the `report_exports` feature for SARIF** — store it as a `SWAZZ_LICENSE_KEY` secret and pass it to the scan step's environment. Without it `--sarif` is not written and the step exits `1` (or `2` when `--fail-on-severity` is met); `--json` reports and `--fail-on-severity` work without a license.
 
+> **Source builds and licenses:** only the official [release binaries](https://github.com/SecH0us3/swazz/releases) and the `ghcr.io/sech0us3/swazz-cli:sha-<short-sha>` image embed the public key that verifies license signatures. A binary built from source (as in the examples below) embeds none, so `SWAZZ_LICENSE_KEY` fails with `license: public key not configured`, the engine falls back to community mode and `--sarif` is skipped. For SARIF, either use a release binary or image, or also set `SWAZZ_LICENSE_PUBKEY` to your license issuer's 64-character hex public key (or build with `-ldflags "-X swazz-engine/internal/license.DefaultPublicKeyHex=<hex>"`). See the [Licensing Operational Guide](./LICENSING_OPERATIONAL_GUIDE.md).
+
 ---
 
 ## GitHub Actions — SARIF Reporting
@@ -65,7 +67,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: '1.26.3'
+          go-version: '1.26.10'
           cache-dependency-path: packages/container/go.sum
 
       - name: Build swazz-engine
@@ -88,6 +90,9 @@ jobs:
         env:
           # SARIF export requires the report_exports license feature.
           SWAZZ_LICENSE_KEY: ${{ secrets.SWAZZ_LICENSE_KEY }}
+          # This binary is built from source and embeds no verification key;
+          # use a release binary instead, or provide the issuer's public key.
+          SWAZZ_LICENSE_PUBKEY: ${{ vars.SWAZZ_LICENSE_PUBKEY }}
         run: |
           ./swazz-engine start \
             --config ../../swazz.config.json \
@@ -107,7 +112,7 @@ jobs:
 
 ### How it works
 
-1. **Build** — Swazz is compiled from source in the same Go version used by the project (`1.26.3`).
+1. **Build** — Swazz is compiled from source in the same Go version used by the project (`1.26.10`, see `packages/container/go.mod`). A source build embeds no license verification key, hence `SWAZZ_LICENSE_PUBKEY` in the scan step; with a release binary you only need `SWAZZ_LICENSE_KEY`.
 2. **Fuzz** — `swazz-engine start` reads `swazz.config.json`, fetches your OpenAPI spec, and hammers every endpoint with boundary, random, and malicious payloads.
 3. **`--fail-on-severity <level>`** — causes the binary to exit with code `2` if any findings at or above the specified level (e.g. `error`) are detected. Combined with `continue-on-error: true`, this lets the workflow record a failure *without* blocking the SARIF upload step.
 4. **SARIF upload** — the `upload-sarif` action ships results to GitHub's Code Scanning backend, where they are surfaced in the **Security → Code scanning alerts** tab and annotated on PR diffs.
@@ -134,7 +139,10 @@ stages:
 swazz-fuzz:
   stage: security
   # Pinned to specific alpine-based Go image digest for supply-chain security
-  image: golang:1.26.3-alpine@sha256:70dd6c2a4efd226a0b7cfb5ad289bf65d83626e542dbde55d491f24d45542a27
+  # (the same digest as packages/container/Dockerfile).
+  # SARIF needs SWAZZ_LICENSE_KEY and, for this source build, SWAZZ_LICENSE_PUBKEY
+  # as masked CI/CD variables (see "Source builds and licenses" above).
+  image: golang:1.26.10-alpine3.23@sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0
   script:
     - cd packages/container
     - CGO_ENABLED=0 go build -ldflags="-s -w" -o swazz-engine .
@@ -165,7 +173,7 @@ stages:
 
 swazz-fuzz:
   stage: security
-  image: golang:1.26.3-alpine@sha256:70dd6c2a4efd226a0b7cfb5ad289bf65d83626e542dbde55d491f24d45542a27
+  image: golang:1.26.10-alpine3.23@sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0
   script:
     - cd packages/container
     - CGO_ENABLED=0 go build -ldflags="-s -w" -o swazz-engine .

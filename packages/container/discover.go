@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -256,10 +255,15 @@ func describeScanError(base string, err error) string {
 	if err == nil {
 		return ""
 	}
-	var denied *deniedExportsError
-	// Only a bare refusal counts as completed; joined with anything else it is a failure.
-	if errors.As(err, &denied) && err == error(denied) {
-		return fmt.Sprintf("   ℹ️  Scan completed for %s; skipped paid exports: %s (feature: %s)", base, denied.quotedNames(), license.FeatureReportExports)
+	// Only a bare refusal counts as completed, hence a type assertion rather
+	// than errors.As: wrapped or joined with anything else (e.g. a
+	// --fail-on-severity breach) it is a failure.
+	if denied, ok := err.(*deniedExportsError); ok {
+		noun := "export"
+		if len(denied.names) > 1 {
+			noun = "exports"
+		}
+		return fmt.Sprintf("   ℹ️  Scan completed for %s; skipped paid %s: %s (feature: %s)", base, noun, denied.quotedNames(), license.FeatureReportExports)
 	}
 	return fmt.Sprintf("   ⚠️  Scan failed for %s: %v", base, err)
 }

@@ -69,7 +69,7 @@ Swazz is divided into multiple packages across the stack. The coverage is contin
 - 🔔 **Real-Time Webhooks**: Deliver POST JSON payloads to external URLs on scan events and findings (see [Webhooks Guide](docs/webhooks.md)). Creating or editing webhooks requires the `scheduled_runs` license feature (commercial or trial).
 - 🧩 **Browser Extension**: Chrome MV3 extension for traffic capture, one-click **Track this site**, a page crawler, HTML form / HAR import, and sync to the dashboard ([guide](https://sech0us3.github.io/swazz/browser_extension.html)).
 - 🤖 **MCP Server**: Expose Swazz commands, local codebase search, and scan findings natively through Model Context Protocol.
-- 🧠 **Smart Triage**: LLM-based post-scan classifier via Cloudflare AI Gateway (Gemini, OpenAI) to automatically triage noisy false positives with an AI Confidence Score.
+- 🧠 **Smart Triage**: LLM-based post-scan classifier via Cloudflare AI Gateway (Gemini, OpenAI) to automatically triage noisy false positives with an AI Confidence Score. Requires the `ai_remediation_pro` license feature.
 - 🛡️ **WAF Analysis & Virtual Patch Generation**: Powered by the public [waf.secmy.app](https://waf.secmy.app) service, Swazz automatically fingerprints domain-level firewalls before scanning (`waf_check_enabled`, default true, opt-out), generates ready-to-deploy virtual patches across 9 vendor dialects (Cloudflare, AWS, GCP, Azure, ModSecurity, nginx, HAProxy, Caddy, K8s) via `--waf-patch <vendor>` (a CLI report export that requires the `report_exports` license feature), and provides an on-demand **WAF Check** tab in the web dashboard for sensitive files probing and mitigation rules. Pre-scan fingerprinting and the WAF Check tab are free and not license-gated.
 
 ---
@@ -77,7 +77,7 @@ Swazz is divided into multiple packages across the stack. The coverage is contin
 ## 📦 Installation
 
 ### Download Binary
-Every push to `master` publishes a release (`rev-<commit-sha>`) on the [Releases](https://github.com/SecH0us3/swazz/releases) page with these assets: `swazz-engine-linux-amd64`, `swazz-engine-darwin-amd64`, `swazz-engine-darwin-arm64` and `swazz-engine-windows-amd64.exe` (there is no linux-arm64 build; use the [container image](#docker--compose) or [build from source](#build-from-source)). Rename the file to `swazz-engine` and make it executable:
+Every push to `master` that changes the engine (`packages/container/`) or the workflows publishes a release (`rev-<commit-sha>`); version tags publish one too on the [Releases](https://github.com/SecH0us3/swazz/releases) page with these assets: `swazz-engine-linux-amd64`, `swazz-engine-darwin-amd64`, `swazz-engine-darwin-arm64` and `swazz-engine-windows-amd64.exe` (there is no linux-arm64 build; use the [container image](#docker--compose) or [build from source](#build-from-source)). Rename the file to `swazz-engine` and make it executable:
 ```bash
 mv swazz-engine-darwin-arm64 swazz-engine   # pick the asset for your OS/arch
 chmod +x swazz-engine
@@ -463,7 +463,7 @@ Swazz is distributed under the **Business Source License 1.1 (BSL 1.1)**. Each v
   - `report_exports` — CLI `--sarif`, `--html`, `--junit`, `--markdown` and `--waf-patch`; the **HTML Report** / **MD Report** buttons in the workspace export menu and HTML/Markdown downloads in Scan History. `--json` and the Findings tab's Grouped Findings export are free.
   - `unlimited_scans` — concurrency above the free default of 5.
   - `scheduled_runs` — scheduled scans and webhooks.
-  - `ai_remediation_pro` — the **AI Remediation** tab in Project Settings.
+  - `ai_remediation_pro` — the **AI Remediation** tab in Project Settings and **Smart Triage** (`PATCH /api/scans/:id/findings/ai-triage`).
   - `cloud_history` — **Compare Scans**.
   - `enterprise` — Members & Roles, invitations and custom roles.
   - `domain_recon` — Domain Reconnaissance, shown in the dashboard as coming soon; no license unlocks it yet.
