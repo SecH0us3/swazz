@@ -66,19 +66,30 @@ func cliExitCode(err error) int {
 }
 
 // deniedExportsError lists the report exports skipped for lack of the
-// report_exports license feature.
-func deniedExportsError(names []string) error {
+// report_exports license feature. The scan itself completed.
+type deniedExportsError struct{ names []string }
+
+func (e *deniedExportsError) quotedNames() string {
+	quoted := make([]string, len(e.names))
+	for i, n := range e.names {
+		quoted[i] = "'" + n + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
+
+func (e *deniedExportsError) Error() string {
+	if len(e.names) == 1 {
+		return fmt.Sprintf("report export %s requires a paid plan (feature: %s)", e.quotedNames(), license.FeatureReportExports)
+	}
+	return fmt.Sprintf("report exports %s require a paid plan (feature: %s)", e.quotedNames(), license.FeatureReportExports)
+}
+
+// newDeniedExportsError returns nil when no export was refused.
+func newDeniedExportsError(names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	quoted := make([]string, len(names))
-	for i, n := range names {
-		quoted[i] = "'" + n + "'"
-	}
-	if len(names) == 1 {
-		return fmt.Errorf("report export %s requires a paid plan (feature: %s)", quoted[0], license.FeatureReportExports)
-	}
-	return fmt.Errorf("report exports %s require a paid plan (feature: %s)", strings.Join(quoted, ", "), license.FeatureReportExports)
+	return &deniedExportsError{names: names}
 }
 
 // stringList is a flag that may be given more than once; every value is kept.
@@ -511,7 +522,7 @@ func runCLIErr(args []string) error {
 		}
 	}
 
-	exportErr := deniedExportsError(deniedExports)
+	exportErr := newDeniedExportsError(deniedExports)
 	if classifier.FindingsExceedThreshold(findings, *failOnSeverity) {
 		return errors.Join(exportErr, &severityThresholdError{threshold: *failOnSeverity})
 	}

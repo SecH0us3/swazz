@@ -6,6 +6,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,9 +17,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"swazz-engine/internal/license"
 )
 
 // cliHelperEnv makes the test binary act as `swazz-engine start` so a test can
@@ -39,12 +43,20 @@ func TestCLIExitCodeHelper(t *testing.T) {
 // (no license key) and returns its exit code and combined output.
 func runCLIProcess(t *testing.T, args ...string) (int, string) {
 	t.Helper()
+	return runCLIProcessWithEnv(t, nil, args...)
+}
+
+// runCLIProcessWithEnv is runCLIProcess with extra environment entries, which
+// override the community defaults (os/exec keeps the last duplicate key).
+func runCLIProcessWithEnv(t *testing.T, extraEnv []string, args ...string) (int, string) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCLIExitCodeHelper$") // #nosec G204,G702 -- re-executes this test binary
 	cmd.Env = append(os.Environ(),
 		cliHelperEnv+"="+strings.Join(args, "\x1f"),
 		"SWAZZ_LICENSE_KEY=",
 		"SWAZZ_DISABLE_TELEMETRY=true",
 	)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return 0, string(out)
@@ -167,4 +179,114 @@ func TestStart_CommunityJSONOnlyFailOnSeverityExitsTwo(t *testing.T) {
 	)
 	assert.Equal(t, 2, code, "output:\n%s", out)
 	assert.FileExists(t, jsonPath)
+}
+
+// licensedEnv signs a report_exports license with a throwaway key and returns
+// the child-process environment that makes the CLI accept it.
+func licensedEnv(t *testing.T) []string {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	token, err := license.GenerateToken(priv, &license.License{
+		Company:   "TestCorp",
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+		Features:  []string{license.FeatureReportExports},
+	})
+	require.NoError(t, err)
+	return []string{
+		"SWAZZ_LICENSE_PUBKEY=" + hex.EncodeToString(pub),
+		"SWAZZ_LICENSE_KEY=" + token,
+	}
+}
+
+// With a report_exports license every requested report is written and the
+// exit code depends only on --fail-on-severity: 0 below it, 2 at or above it.
+func TestStart_LicensedPaidExportsWrittenWithExitCodes(t *testing.T) {
+	env := licensedEnv(t)
+
+	cases := []struct {
+		name     string
+		status   int
+		wantCode int
+	}{
+		{name: "clean scan exits 0", status: http.StatusOK, wantCode: 0},
+		{name: "error findings exit 2", status: http.StatusInternalServerError, wantCode: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"status":"x"}`))
+			}))
+			defer ts.Close()
+
+			tmpDir := t.TempDir()
+			cfgPath := writeCommunityConfig(t, tmpDir, ts.URL)
+			sarifPath := filepath.Join(tmpDir, "findings.sarif")
+			htmlPath := filepath.Join(tmpDir, "report.html")
+			jsonPath := filepath.Join(tmpDir, "report.json")
+
+			code, out := runCLIProcessWithEnv(t, env,
+				"-config", cfgPath,
+				"-sarif", sarifPath,
+				"-html", htmlPath,
+				"-json", jsonPath,
+				"-fail-on-severity", "error",
+				"-quiet",
+				"-no-color",
+				"-allow-private-ips=true",
+				"-disable-telemetry",
+			)
+
+			assert.Equal(t, tc.wantCode, code, "output:\n%s", out)
+			assert.NotContains(t, out, "requires a paid plan")
+			assert.NotContains(t, out, "License verification failed", "the test license must be accepted")
+			for _, p := range []string{sarifPath, htmlPath, jsonPath} {
+				data, err := os.ReadFile(p) // #nosec G304 -- path inside t.TempDir
+				require.NoError(t, err, "report %s must be written with a report_exports license", p)
+				assert.NotEmpty(t, data)
+			}
+		})
+	}
+}
+
+// --waf-patch alone in community mode writes no patch file and exits 1.
+func TestStart_CommunityWAFPatchRefusedExitsOne(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	cfgPath := writeCommunityConfig(t, tmpDir, ts.URL)
+	patchPath := filepath.Join(tmpDir, "cf-rules.txt")
+
+	code, out := runCLIProcess(t,
+		"-config", cfgPath,
+		"-waf-patch", "cloudflare",
+		"-waf-patch-output", patchPath,
+		"-quiet",
+		"-no-color",
+		"-allow-private-ips=true",
+		"-disable-telemetry",
+	)
+
+	assert.Equal(t, 1, code, "output:\n%s", out)
+	assert.Contains(t, out, "report export 'waf-patch' requires a paid plan")
+	assert.NoFileExists(t, patchPath)
+	assert.NoFileExists(t, strings.TrimSuffix(patchPath, filepath.Ext(patchPath))+".tf")
+}
+
+func TestDescribeScanError(t *testing.T) {
+	assert.Empty(t, describeScanError("svc", nil))
+
+	refused := newDeniedExportsError([]string{"sarif", "html"})
+	assert.Equal(t,
+		"   ℹ️  Scan completed for svc; skipped paid exports: 'sarif', 'html' (feature: report_exports)",
+		describeScanError("svc", refused))
+
+	assert.Equal(t, "   ⚠️  Scan failed for svc: boom", describeScanError("svc", errors.New("boom")))
+
+	joined := errors.Join(refused, &severityThresholdError{threshold: "error"})
+	assert.Contains(t, describeScanError("svc", joined), "Scan failed for svc")
 }

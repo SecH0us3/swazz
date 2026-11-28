@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 
 	"swazz-engine/internal/discovery"
+	"swazz-engine/internal/license"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -203,8 +205,8 @@ func runDiscoverCLIErr(args []string) error {
 			scanArgs = append(scanArgs, "--json", filepath.Join(reportDir, base+".json"))
 		}
 
-		if err := runCLIErr(scanArgs); err != nil {
-			fmt.Printf("   ⚠️  Scan failed for %s: %v\n", base, err)
+		if msg := describeScanError(base, runCLIErr(scanArgs)); msg != "" {
+			fmt.Println(msg)
 		}
 	}
 
@@ -245,4 +247,19 @@ func makeK8sSecretResolver(ctx context.Context, clientset kubernetes.Interface) 
 		}
 		return "", fmt.Errorf("secret %s/%s has no 'token' key", namespace, secretName)
 	}
+}
+
+// describeScanError turns a runCLIErr result into a discover progress line.
+// A scan that only had paid exports refused still completed, so it is not
+// reported as failed. It returns "" for a nil error.
+func describeScanError(base string, err error) string {
+	if err == nil {
+		return ""
+	}
+	var denied *deniedExportsError
+	// Only a bare refusal counts as completed; joined with anything else it is a failure.
+	if errors.As(err, &denied) && err == error(denied) {
+		return fmt.Sprintf("   ℹ️  Scan completed for %s; skipped paid exports: %s (feature: %s)", base, denied.quotedNames(), license.FeatureReportExports)
+	}
+	return fmt.Sprintf("   ⚠️  Scan failed for %s: %v", base, err)
 }

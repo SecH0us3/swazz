@@ -459,6 +459,15 @@ Swazz is distributed under the **Business Source License 1.1 (BSL 1.1)**. Each v
 - **90-Day Free Trial Self-Generation**: Registered users can generate a 90-day trial commercial license directly in **Settings → License & Subscription** to evaluate all enterprise capabilities (AI Remediation Pro, high concurrency, scheduled runs, report exports). A new trial key can be generated at most once every 24 hours per account.
 - **Enterprise Commercial License**: Required for production commercial use by companies with annual revenue exceeding $1M USD. To request one, email license@secmy.app.
 - **WAF Analysis (Free for All Users)**: Pre-scan WAF fingerprinting and the interactive Web UI **WAF Check** tab are completely free and not license-gated across all community and enterprise installations. Writing patch files from the CLI with `--waf-patch` is a report export and needs `report_exports`.
-- **Feature gates**: `report_exports` (CLI `--sarif`, `--html`, `--junit`, `--markdown`, `--waf-patch`, and HTML/Markdown report downloads in Scan History; `--json` and the Findings tab's Grouped Findings export are free), `unlimited_scans` (concurrency above 5), `scheduled_runs` (scheduled scans and webhooks), `enterprise` (Members & Roles, invitations, custom roles), and `cloud_history` (Compare Scans). The CLI reads the key from `SWAZZ_LICENSE_KEY` or `license_key` in the config.
+- **Feature gates** (the full list, from `packages/container/internal/license/gates.go` / `packages/shared/src/features.ts`):
+  - `report_exports` — CLI `--sarif`, `--html`, `--junit`, `--markdown` and `--waf-patch`; the **HTML Report** / **MD Report** buttons in the workspace export menu and HTML/Markdown downloads in Scan History. `--json` and the Findings tab's Grouped Findings export are free.
+  - `unlimited_scans` — concurrency above the free default of 5.
+  - `scheduled_runs` — scheduled scans and webhooks.
+  - `ai_remediation_pro` — the **AI Remediation** tab in Project Settings.
+  - `cloud_history` — **Compare Scans**.
+  - `enterprise` — Members & Roles, invitations and custom roles.
+  - `domain_recon` — Domain Reconnaissance, shown in the dashboard as coming soon; no license unlocks it yet.
+
+  The CLI reads the key from `SWAZZ_LICENSE_KEY` or `license_key` in the config.
 - To check the active license (Community, or your key's tier, kind, company, expiry and features), run `./swazz-engine license`; it reads `SWAZZ_LICENSE_KEY`. The full terms are in [LICENSE](LICENSE).
 - For detailed pricing, feature comparisons, and licensing terms, read our [Pricing & Licensing Guide](docs/PRICING.md).
