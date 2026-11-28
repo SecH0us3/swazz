@@ -4,33 +4,21 @@
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
 import React, { useState, useEffect, useRef } from 'react';
-import { useAppStore } from '../store/appStore.js';
+import type { Project } from '../types.js';
+import { useAppStore, selectProjectPatch } from '../store/appStore.js';
+import { parseAppPath, pickInitialProject, readLastProjectId, routeProjectId } from '../utils/appRoute.js';
 import { fetchProjects, createProject } from '../services/projectService.js';
 import { useToast } from '../hooks/useToast.js';
 import { DOCS } from '../utils/docsLinks.js';
 import { ExternalLinkIcon } from './Shared/DocsLink.js';
 
-interface Project {
-    id: string;
-    name: string;
-    description: string;
-}
 
 export function ProjectSelector() {
     const projects = useAppStore(state => state.projects);
     const setProjects = (projs: Project[]) => useAppStore.setState({ projects: projs });
     const activeProject = useAppStore(state => state.activeProject);
     const setActiveProject = (p: Project | null) => {
-        useAppStore.setState({
-            activeProject: p,
-            loadedRunId: null,
-            liveRunId: null,
-            historyStats: null,
-            stats: null,
-            liveCount: 0,
-            selectedResult: null,
-            heatmapFilter: null,
-        });
+        useAppStore.setState(selectProjectPatch(p));
     };
     const [isOpen, setIsOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
@@ -53,10 +41,15 @@ export function ProjectSelector() {
     useEffect(() => {
         fetchProjects()
             .then(projs => {
-                setProjects(projs);
-                if (projs.length > 0 && !activeProject) {
-                    useAppStore.setState({ activeProject: projs[0] });
+                if (useAppStore.getState().activeProject) {
+                    useAppStore.setState({ projects: projs, projectsLoaded: true });
+                    return;
                 }
+                // Open the project the URL names (a deep link or a reload), else the last one used.
+                const urlProjectId = routeProjectId(parseAppPath(window.location.pathname));
+                const { project, missing } = pickInitialProject(projs, urlProjectId, readLastProjectId());
+                useAppStore.setState({ projects: projs, projectsLoaded: true, activeProject: project });
+                if (missing) showToast('The project in this link is not available. It may have been deleted, or you no longer have access to it.', 'info');
             })
             .catch(() => {});
     }, []);
@@ -173,7 +166,7 @@ export function ProjectSelector() {
                         style={{ padding: '8px 12px', background: 'transparent', border: 'none', textAlign: 'left', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', gap: '8px', alignItems: 'center' }}
                         onClick={() => {
                             setIsOpen(false);
-                            useAppStore.setState({ activeTab: 'project_settings' });
+                            useAppStore.setState({ activeTab: 'project_settings', projectSettingsSection: 'general' });
                         }}
                     >
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

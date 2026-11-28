@@ -210,6 +210,7 @@ Any new analyzer rule MUST be wired in `internal/analyzer/`, mapped in `findings
 To maintain clean architecture, the application is strictly modular:
 - **UI Components:** Kept as "dumb" as possible. Use `components/` for visual/layout logic (e.g., `MainWorkspace.tsx` manages internal application layout).
 - **Complex UI State:** Handled by custom hooks in `packages/web/src/hooks/` (e.g., `useResizableLayout`, `useInspectorFilters`, `useToast`).
+- **Navigation State in the URL:** The active project, tab and settings section are mirrored in the URL (`/projects/:projectId/:tab`, `/projects/:projectId/settings/:section`, `/settings/:section`) by `useUrlRouting` and `utils/appRoute.ts`; there is no router library. A `useAppStore.setState` that changes them pushes a history entry; wrap automatic corrections (a tab or section that is unavailable, gated or unknown) in `replaceNavigation(...)` so they replace it instead. New tabs/sections must be added to the slug maps in `appRoute.ts`.
 - **App Orchestration:** High-level app orchestration (like managing history or execution sessions) is done through domain-specific controller hooks (e.g., `useRunHistory`, `useFuzzSession`). Do not let `App.tsx` become a God Object.
 - **Network & Business Logic (Frontend):** Separated into `packages/web/src/services/` (e.g., `swaggerService.ts`). Do not put `fetch` calls directly inside React components.
 - **Payloads (Backend):** Static wordlists and payload definitions should be placed in `packages/container/internal/generator/payloads/`.

@@ -8,6 +8,7 @@ import { useAppStore } from '../../store/appStore.js';
 import { useAuth } from '../../hooks/useAuth.js';
 import { useToast } from '../../hooks/useToast.js';
 import './LoginScreen.css';
+import { startOAuth } from '../../utils/appRoute.js';
 
 const PROXY_URL = (import.meta.env.VITE_PROXY_URL || '').replace(/\/$/, '');
 
@@ -140,11 +141,11 @@ export function AuthModal({
     if (!isOpen) return null;
 
     const handleGithubLogin = () => {
-        window.location.href = '/api/auth/login/github';
+        startOAuth('github');
     };
 
     const handleGitlabLogin = () => {
-        window.location.href = '/api/auth/login/gitlab';
+        startOAuth('gitlab');
     };
 
     const handlePasskeyLogin = async () => {

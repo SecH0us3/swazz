@@ -65,7 +65,7 @@ Swazz is divided into multiple packages across the stack. The coverage is contin
 - **📊 Professional Reporting**: Export findings in **SARIF** (for CI/CD integration), **JSON** (full scan logs), **JUnit XML**, **Markdown**, or standalone **HTML** reports. The Web UI Findings tab also exports **Grouped Findings** as JSON or Markdown, with 1–2 representative request/response examples and redacted auth headers. In the CLI, `--json` is free; `--sarif`, `--html`, `--junit`, `--markdown` and `--waf-patch` need a license with the `report_exports` feature ([License & Pricing](#-license--pricing)).
 - **🔄 Multi-Scan Comparison**: Side-by-side analysis of scan runs to compare coverage metrics, HTTP status code distributions, and findings diffs (New, Fixed, and Common vulnerabilities). **Compare Scans** requires the `cloud_history` license feature.
 - **🛠 Interactive Wizard**: Fast setup with `swazz-engine wizard` — spec and base URLs, authentication, SSRF policy, fuzzing controls, wordlists and endpoint filters without manual JSON editing (`rules` for ignore/severity are still edited by hand).
-- 🌐 **Web Dashboard**: Real-time Heatmap, Request Inspector, Sidebar Endpoint Tree with **Included Only** filter toggle, **Scan History** with date range and Target Base URL filtering (server-side search; **Load older matches** pages further back), and OWASP Compliance dashboard for deep-dive analysis.
+- 🌐 **Web Dashboard**: Real-time Heatmap, Request Inspector, Sidebar Endpoint Tree with **Included Only** filter toggle, **Scan History** with date range and Target Base URL filtering (server-side search; **Load older matches** pages further back), and OWASP Compliance dashboard for deep-dive analysis. The URL names the project, tab and settings section (`/projects/<id>/findings`, `/projects/<id>/settings/api-specs`), so reloads, Back/Forward and shared links land on the same view ([Dashboard URLs](https://sech0us3.github.io/swazz/usage.html#dashboard-urls)).
 - 🔔 **Real-Time Webhooks**: Deliver POST JSON payloads to external URLs on scan events and findings (see [Webhooks Guide](docs/webhooks.md)). Creating or editing webhooks requires the `scheduled_runs` license feature (commercial or trial).
 - 🧩 **Browser Extension**: Chrome MV3 extension for traffic capture, one-click **Track this site**, a page crawler, HTML form / HAR import, and sync to the dashboard ([guide](https://sech0us3.github.io/swazz/browser_extension.html)).
 - 🤖 **MCP Server**: Expose Swazz commands, local codebase search, and scan findings natively through Model Context Protocol.
@@ -114,6 +114,8 @@ The dashboard's Cloudflare worker (`packages/web/worker.ts`) can serve the stati
 1. Deploy the coordinator (`packages/edge`) as described in the [Deployment Guide](https://sech0us3.github.io/swazz/deployment.html).
 2. Deploy the dashboard with `npm run deploy:web`.
 3. Set the `API_URL` variable of the dashboard worker to the coordinator's URL (e.g. `https://swazz-api.yourdomain.com`).
+
+The dashboard's paths (`/projects/<id>/<tab>`, `/settings/<section>`) are client-side routes: `wrangler.jsonc` serves `index.html` for them and still runs the worker first for `/api/*` and `/health`. Behind another web server, add the same fallback ([details](https://sech0us3.github.io/swazz/deployment.html#frontend-spa-routing)).
 
 Runner agents do not need to be reachable from the dashboard: they connect out to the coordinator over WebSocket.
 

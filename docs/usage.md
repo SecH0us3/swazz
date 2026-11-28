@@ -24,6 +24,23 @@ The Web UI is the easiest way to manage your fuzzer, inspect requests, and visua
    - **WAF Check Tab**: An on-demand perimeter firewall analysis tool accessible from the main results bar (alongside Endpoint Heatmap, Request Logs, Grouped Errors, and OWASP Top 10). Features an editable target URL field (local to the check, does not alter project configuration), invokes domain-level fingerprinting powered by `waf.secmy.app`, probes sensitive files (`.env`, `.git/config`, `wp-config.php`, etc.) for perimeter leaks, and synthesizes ready-to-deploy virtual patch rules across 9 vendor dialects (Cloudflare, AWS, GCP, Azure, ModSecurity, nginx, HAProxy, Caddy, K8s). Free for all users and not license-gated.
    - **Scan History & Filtering**: Browse, compare, import, and export past fuzzing runs on the **History** tab. Filter scans by **Target Base URL** (debounced, case-insensitive substring search with clear control) and **Scan Date** (custom `From`/`To` date range or quick presets: **Today**, **Last 7 days**, **Last 30 days**), with URL query parameter synchronization (`history_url`, `history_from`, `history_to`) and one-click filter reset. For authenticated projects, active filters also query `GET /api/scans` server-side (`from`, `to`, `target_url` with cursor pagination) so historical scans beyond the local browser cache remain searchable.
 
+### Dashboard URLs & deep links {#dashboard-urls}
+
+The address bar names the project, the tab and the settings section you are on, so a reload keeps your place and a copied link opens the same view for anyone with access to that project:
+
+| URL | Opens |
+| --- | --- |
+| `/projects/<project-id>/<tab>` | A tab of a project: `heatmap`, `logs`, `findings`, `owasp`, `waf`, `runner`, `history`, `analytics`, `compare` |
+| `/projects/<project-id>/settings/<section>` | A **Project Settings** section: `general`, `members`, `api-specs`, `performance`, `anomalies`, `wordlists`, `dictionaries`, `auth-sequence`, `chaining`, `runners`, `ai-remediation`, `keys`, `raw-config`, `schedule`, `audit-trail`, `waf-analysis`, `webhooks` |
+| `/settings/<section>` | Your account **Settings**: `account`, `security`, `license`, `traffic-capture`, `mcp`, `admin`, `danger` |
+| `/about` | About Swazz |
+| `/<tab>`, `/project-settings/<section>` | The same views where there are no projects (authentication off, guest sessions) |
+
+- **Back and Forward** move between the projects, tabs and sections you opened, as in any website. Filters and other in-page state do not add history entries; the **Scan History** filters are kept in the query string of the History tab (see above).
+- **Links that do not fit** open the nearest view the dashboard can show, and the address bar is corrected in place: an unknown tab or section opens the default one (Heatmap, General, Account); a project that was deleted or that you no longer have access to opens your last-used (or first) project, with a notice; **Compare** opens **Scan History** when no two scans are picked (the scans to compare are not part of the URL); a section behind a paid or coming-soon feature you have not unlocked opens **General** — a link never opens what the locked tab would not. `/` opens the last project you used.
+- **Signing in**: a link opened while signed out shows the sign-in screen and opens the linked view once you sign in, also through GitHub or GitLab.
+- **Self-hosting**: these are client-side routes, so the web server must answer any unknown path with `index.html` — see [Deployment → Frontend](./deployment.md#frontend-spa-routing).
+
 ### When a scan fails or warns
 
 A scan always ends on the dashboard, and says why it ended the way it did:

@@ -82,6 +82,14 @@ The entire stack is deployed on a single virtual machine (VM) using **Docker Com
    ```
    *(Ensure you configure Pages Custom Domain to match your `ALLOWED_ORIGINS` setting.)*
 
+#### Client-side routes {#frontend-spa-routing}
+
+Dashboard URLs such as `/projects/<id>/findings` or `/settings/security` are routes of the single-page app ([Dashboard URLs & deep links](./usage.md#dashboard-urls)): the server must answer any path that is not a file with `index.html`, or a reload or a shared link returns 404. The bundled setups already do:
+
+- **Cloudflare** (`packages/web/wrangler.jsonc`): `assets.not_found_handling = "single-page-application"`. Browser navigations would then get `index.html` for `/api/*` too (the GitHub/GitLab sign-in starts with one), so `assets.run_worker_first = ["/api/*", "/health"]` keeps sending those paths to the worker that proxies them to the coordinator.
+- **Docker / nginx** (`packages/web/nginx.conf`): `try_files $uri $uri/ /index.html`.
+- **Other servers**: add the equivalent fallback, and keep `/api/*` proxied to the coordinator ahead of it.
+
 ### 4. Runner Agent Setup (Isolated VM) {#runner-agent-setup}
 1. Generate an Ed25519 keypair for the agent:
    ```bash

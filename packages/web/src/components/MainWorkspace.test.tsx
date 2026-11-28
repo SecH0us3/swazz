@@ -269,6 +269,17 @@ describe('MainWorkspace Component', () => {
         expect(screen.getByTestId('mock-analytics-dashboard')).toBeInTheDocument();
     });
 
+    it('falls back to Scan History when Compare is opened without scans to compare (a link or reload)', async () => {
+        const nav = await import('../utils/appRoute.js');
+        const replaceSpy = vi.spyOn(nav, 'replaceNavigation');
+        useAppStore.setState({ activeTab: 'compare', compareRunIdA: null, compareRunIdB: null });
+        render(<MainWorkspace {...defaultProps} />);
+        await waitFor(() => expect(useAppStore.getState().activeTab).toBe('history'));
+        expect(screen.getByTestId('mock-history-page')).toBeInTheDocument();
+        expect(replaceSpy).toHaveBeenCalled();
+        replaceSpy.mockRestore();
+    });
+
     it('renders Compare tab when both compare run IDs are set', () => {
         useAppStore.setState({ compareRunIdA: 'run-a', compareRunIdB: 'run-b' });
         render(<MainWorkspace {...defaultProps} />);

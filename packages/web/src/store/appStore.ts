@@ -10,6 +10,7 @@ import type { HeatmapFilter } from '../components/Dashboard/Heatmap.js';
 import type { ParsingErrorDetails } from '../services/swaggerService.js';
 import type { LicenseStatus } from '../utils/license.js';
 import type { RunnerHint } from '../utils/runnerErrorHints.js';
+import type { ActiveTab, ProjectSettingsSection, UserSettingsSection } from '../utils/appRoute.js';
 
 /** Why the last scan failed, or what it warned about: shown until dismissed or a new scan starts. */
 export interface ScanIssue {
@@ -22,7 +23,11 @@ export interface ScanIssue {
 }
 
 export interface UISlice {
-    activeTab: 'heatmap' | 'logs' | 'findings' | 'owasp' | 'waf' | 'settings' | 'project_settings' | 'history' | 'compare' | 'about' | 'analytics' | 'runner_logs';
+    activeTab: ActiveTab;
+    /** The open Project Settings section (mirrored in the URL, see utils/appRoute.ts). */
+    projectSettingsSection: ProjectSettingsSection;
+    /** The open account Settings section (mirrored in the URL). */
+    userSettingsSection: UserSettingsSection;
     isSidebarOpen: boolean;
     isConfigOpen: boolean;
     isSidebarHiddenDesktop: boolean;
@@ -35,6 +40,8 @@ export interface UISlice {
 
 const createUISlice: StateCreator<AppState, [], [], UISlice> = (set) => ({
     activeTab: 'heatmap',
+    projectSettingsSection: 'general',
+    userSettingsSection: 'account',
     isSidebarOpen: false,
     isConfigOpen: false,
     isSidebarHiddenDesktop: false,
@@ -114,12 +121,32 @@ const createUserSlice: StateCreator<AppState, [], [], UserSlice> = () => ({
 export interface ProjectSlice {
     activeProject: Project | null;
     projects: Project[];
+    /** The project list has been read from the server since sign-in. */
+    projectsLoaded: boolean;
 }
 
 const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = () => ({
     activeProject: null,
     projects: [],
+    projectsLoaded: false,
 });
+
+/**
+ * The store update that switches to another project: the loaded scan, live counters and selection
+ * belong to the previous project and are cleared with it.
+ */
+export function selectProjectPatch(project: Project | null): Partial<AppState> {
+    return {
+        activeProject: project,
+        loadedRunId: null,
+        liveRunId: null,
+        historyStats: null,
+        stats: null,
+        liveCount: 0,
+        selectedResult: null,
+        heatmapFilter: null,
+    };
+}
 
 export interface ConfigSlice {
     config: SwazzConfig;
