@@ -151,11 +151,54 @@ describe('AnalyticsDashboard Component', () => {
       expect(screen.getByText('Total Scans')).toBeInTheDocument();
     });
 
-    const dots = document.querySelectorAll('.chart-interactive-dot');
-    if (dots.length > 0) {
-      fireEvent.mouseEnter(dots[0]);
-      expect(document.querySelector('.chart-tooltip-group')).toBeInTheDocument();
-      fireEvent.mouseLeave(dots[0]);
-    }
+    const hitAreas = document.querySelectorAll('.chart-hit-area');
+    expect(hitAreas).toHaveLength(2);
+    expect(document.querySelector('.chart-tooltip-group')).toBeNull();
+
+    fireEvent.mouseEnter(hitAreas[0]);
+    const tooltip = document.querySelector('.chart-tooltip-group');
+    expect(tooltip).toBeInTheDocument();
+    // Scans 5 (4 succeeded / 1 failed) and 2 findings on the first bucket
+    expect(tooltip?.textContent).toContain('Scans5');
+    expect(tooltip?.textContent).toContain('4 succeeded · 1 failed');
+    expect(tooltip?.textContent).toContain('Findings2');
+
+    fireEvent.mouseLeave(document.querySelector('svg.svg-chart')!);
+    expect(document.querySelector('.chart-tooltip-group')).toBeNull();
+  });
+
+  it('shows a skeleton with an accessible loading status while fetching', () => {
+    global.fetch = vi.fn().mockImplementation(() => new Promise(() => {}));
+    render(<AnalyticsDashboard projectId="test-project" />);
+    expect(screen.getByRole('status')).toHaveTextContent('Loading project analytics...');
+    expect(document.querySelectorAll('.analytics-skeleton-card')).toHaveLength(4);
+  });
+
+  it('renders the severity legend with counts and percentages', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({
+        scanStats: { total: 1, completed: 1, failed: 0, avgDuration: 5 },
+        scanHistory: [],
+        findingsStats: [
+          { severity: 'critical', category: 'swazz/sql-injection', count: 3 },
+          { severity: 'medium', category: 'swazz/cors', count: 1 },
+        ],
+        findingsHistory: [],
+        runnerMetrics: { totalConnected: 0, totalBusy: 0, utilization: 0, runners: [] }
+      })
+    });
+
+    render(<AnalyticsDashboard projectId="test-project" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Severity Breakdown')).toBeInTheDocument();
+    });
+    const rows = Array.from(document.querySelectorAll('.severity-legend-row')).map(r => r.textContent);
+    expect(rows).toEqual(['Error375%', 'Warning125%', 'Note00%']);
+    // One donut segment per non-zero severity
+    expect(document.querySelectorAll('.svg-donut-segment')).toHaveLength(2);
+    // Period buttons expose their pressed state
+    expect(screen.getByRole('button', { name: '30d' })).toHaveAttribute('aria-pressed', 'true');
   });
 });
