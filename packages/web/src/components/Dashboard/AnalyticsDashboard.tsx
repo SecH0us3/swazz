@@ -142,7 +142,7 @@ const SEVERITY_LABELS: Record<UiSeverity, string> = {
 
 /** Width used until the chart container has been measured. */
 const CHART_FALLBACK_WIDTH = 600;
-/** Rough tooltip half-width, used to keep it inside the chart horizontally. */
+/** Half of the tooltip's CSS max-width (200px), used to keep it inside the chart horizontally. */
 const TOOLTIP_HALF_WIDTH = 100;
 /** Below this y (px) the tooltip flips under the point instead of above it. */
 const TOOLTIP_FLIP_Y = 84;
@@ -448,8 +448,33 @@ function ScanTrendChart({ scanHistory, findingsHistory, period }: {
                         ))}
                     </svg>
 
+                    {/* Screen-reader / keyboard alternative to the hover-only chart */}
+                    <table className="visually-hidden">
+                        <caption>Scans and findings, {PERIOD_LABELS[period].toLowerCase()}</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Date</th>
+                                <th scope="col">Scans</th>
+                                <th scope="col">Succeeded</th>
+                                <th scope="col">Failed</th>
+                                <th scope="col">Findings</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {chart.points.map((pt, i) => (
+                                <tr key={i}>
+                                    <th scope="row">{formatBucketLong(pt.raw.date, period)}</th>
+                                    <td>{pt.raw.count}</td>
+                                    <td>{pt.raw.completed_count}</td>
+                                    <td>{pt.raw.failed_count}</td>
+                                    <td>{pt.findingsCount}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+
                     {hovered && (
-                        <div className={`chart-tooltip-group${tooltipBelow ? ' below' : ''}`} style={tooltipStyle} role="status">
+                        <div className={`chart-tooltip-group${tooltipBelow ? ' below' : ''}`} style={tooltipStyle} aria-hidden="true">
                             <div className="chart-tooltip-date">{formatBucketLong(hovered.raw.date, period)}</div>
                             <div className="chart-tooltip-row">
                                 <span className="chart-legend-swatch scans" aria-hidden="true" />
@@ -674,6 +699,7 @@ export function AnalyticsDashboard({ projectId }: Props) {
                         <li><span className="chart-legend-swatch findings" aria-hidden="true" />Findings <span className="chart-legend-axis">(right axis)</span></li>
                     </ul>
                     <ScanTrendChart
+                        key={`${targetProjectId}-${period}`}
                         scanHistory={data.scanHistory || []}
                         findingsHistory={data.findingsHistory || []}
                         period={period}

@@ -163,8 +163,47 @@ describe('AnalyticsDashboard Component', () => {
     expect(tooltip?.textContent).toContain('4 succeeded · 1 failed');
     expect(tooltip?.textContent).toContain('Findings2');
 
+    // Decorative duplicate of the data table: hidden from assistive tech
+    expect(tooltip).toHaveAttribute('aria-hidden', 'true');
+
     fireEvent.mouseLeave(document.querySelector('svg.svg-chart')!);
     expect(document.querySelector('.chart-tooltip-group')).toBeNull();
+  });
+
+  it('exposes the trend data as a visually hidden table for assistive tech', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({
+        scanStats: { total: 10, completed: 8, failed: 2, avgDuration: 15 },
+        scanHistory: [
+          { date: '2026-07-01', count: 5, completed_count: 4, failed_count: 1 },
+          { date: '2026-07-02', count: 3, completed_count: 3, failed_count: 0 }
+        ],
+        findingsStats: [],
+        findingsHistory: [
+          { date: '2026-07-01', severity: 'error', count: 2 },
+          { date: '2026-07-01', severity: 'warning', count: 1 }
+        ],
+        runnerMetrics: { totalConnected: 0, totalBusy: 0, utilization: 0, runners: [] }
+      })
+    });
+
+    render(<AnalyticsDashboard projectId="test-project" />);
+
+    const table = await screen.findByRole('table', { name: 'Scans and findings, last 30 days' });
+    expect(table).toHaveClass('visually-hidden');
+    const headers = Array.from(table.querySelectorAll('thead th')).map(th => th.textContent);
+    expect(headers).toEqual(['Date', 'Scans', 'Succeeded', 'Failed', 'Findings']);
+    const rows = Array.from(table.querySelectorAll('tbody tr')).map(tr =>
+      Array.from(tr.children).map(c => c.textContent)
+    );
+    const day1 = new Date(2026, 6, 1).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    const day2 = new Date(2026, 6, 2).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    // Findings are summed across severities per bucket; missing buckets count as 0.
+    expect(rows).toEqual([
+      [day1, '5', '4', '1', '3'],
+      [day2, '3', '3', '0', '0'],
+    ]);
   });
 
   it('shows a skeleton with an accessible loading status while fetching', () => {

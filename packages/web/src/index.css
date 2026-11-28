@@ -8863,7 +8863,9 @@ kbd {
   left: var(--tooltip-x);
   top: var(--tooltip-y);
   transform: translate(-50%, calc(-100% - 12px));
+  /* max-width must stay 2 × TOOLTIP_HALF_WIDTH in AnalyticsDashboard.tsx */
   min-width: 168px;
+  max-width: 200px;
   padding: var(--space-2) var(--space-3);
   background: var(--chart-tooltip-bg);
   border: 1px solid var(--border-hover);
