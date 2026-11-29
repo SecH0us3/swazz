@@ -587,7 +587,7 @@ func (r *Runner) logCompletionSummary(stats swagger.RunStats) {
 		r.logInfo("🛰️  OOB Callbacks:       %d confirmed", r.oobConfirmed.Load())
 	}
 	if n := r.oobDroppedCount(); n > 0 {
-		r.logWarn("[OOB] %d callbacks dropped at the OOB listener's rate limit; OOB results may be incomplete", n)
+		r.logWarn("[OOB] %d callbacks dropped at the OOB listeners' rate limit or connection cap; OOB results may be incomplete", n)
 	}
 	r.logInfo("════════════════════════════════════════════════════════════════")
 }

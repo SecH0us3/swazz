@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/net/netutil"
 	"golang.org/x/time/rate"
 )
 
@@ -53,7 +52,7 @@ type HTTPOptions struct {
 	RatePerSecond float64
 	Burst         int
 	// OnFirstDrop, when set, is called once, the first time a callback is dropped by the rate
-	// limit, so the run can warn that its results may be incomplete.
+	// limit or the connection cap, so the run can warn that its results may be incomplete.
 	OnFirstDrop func()
 }
 
@@ -61,7 +60,8 @@ const (
 	defaultHTTPRate  = 50
 	defaultHTTPBurst = 200
 	// maxHTTPConns bounds the connections a listener holds open at once: the rate limit counts
-	// requests, and a slow or idle connection costs a goroutine and a descriptor without one.
+	// requests, and a slow or idle connection costs a goroutine and a descriptor without one. A
+	// connection over the cap is closed at once and counted as a drop (connLimitListener).
 	maxHTTPConns = 256
 )
 
@@ -195,17 +195,19 @@ func ListenHTTP(addr string, opts HTTPOptions, sink Sink) (*HTTPListener, error)
 	}
 	h := newHTTPHandler(opts, sink)
 	srv := &http.Server{
-		Handler:           h,
-		ReadHeaderTimeout: 5 * time.Second,
+		Handler: h,
+		// A callback is one short request: a connection that sends nothing, or stays open after
+		// its request, gives its place under maxHTTPConns back quickly.
+		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       30 * time.Second,
+		IdleTimeout:       5 * time.Second,
 		MaxHeaderBytes:    8 << 10,
 	}
 	l := &HTTPListener{srv: srv, ln: ln, handler: h, done: make(chan struct{})}
 	go func() {
 		defer close(l.done)
-		if err := srv.Serve(netutil.LimitListener(ln, maxHTTPConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(newConnLimitListener(ln, maxHTTPConns, &h.dropped)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			_ = ln.Close()
 		}
 	}()
@@ -215,7 +217,7 @@ func ListenHTTP(addr string, opts HTTPOptions, sink Sink) (*HTTPListener, error)
 // Addr is the address the listener is bound to.
 func (l *HTTPListener) Addr() net.Addr { return l.ln.Addr() }
 
-// Dropped is the number of callbacks the listener dropped at its rate limit.
+// Dropped is the number of callbacks the listener dropped at its rate limit or connection cap.
 func (l *HTTPListener) Dropped() int64 { return l.handler.dropped.n.Load() }
 
 // Close stops the listener: it waits briefly for callbacks being answered, then closes the
@@ -228,5 +230,48 @@ func (l *HTTPListener) Close() error {
 		err = l.srv.Close()
 	}
 	<-l.done
+	return err
+}
+
+// connLimitListener holds at most limit connections open at once. One accepted over the cap is
+// closed at once and counted in dropped, with the rate limit's drops: unlike a listener that
+// waits for a free place (netutil.LimitListener), a flood of idle connections cannot hold back
+// callbacks unseen.
+type connLimitListener struct {
+	net.Listener
+	sem     chan struct{}
+	dropped *dropCounter
+}
+
+func newConnLimitListener(ln net.Listener, limit int, dropped *dropCounter) *connLimitListener {
+	return &connLimitListener{Listener: ln, sem: make(chan struct{}, limit), dropped: dropped}
+}
+
+func (l *connLimitListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.sem <- struct{}{}:
+			return &limitedConn{Conn: c, release: func() { <-l.sem }}, nil
+		default:
+			l.dropped.drop()
+			_ = c.Close()
+		}
+	}
+}
+
+// limitedConn gives its place under the cap back when it is closed, once.
+type limitedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
 	return err
 }

@@ -524,7 +524,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	// A DNS interaction held for its HTTP request (holdDNS) is waited for too.
 	if wait := time.Duration(r.oobWait.Load()); !r.stopped() && r.oobStore.Size()+r.oobHeldCount() > 0 && r.oobReceiver.Load() && wait > 0 {
 		r.announceOOBHandOver()
-		logger.Info("[OOB] Waiting %s for pending OOB interactions (%d token(s) unanswered)...", wait, r.oobStore.Size())
+		logger.Info("[OOB] Waiting %s for pending OOB interactions (%d token(s) unanswered, %d DNS lookup(s) awaiting their HTTP request)...", wait, r.oobStore.Size(), r.oobHeldCount())
 		select {
 		case <-runCtx.Done():
 		case <-time.After(wait):

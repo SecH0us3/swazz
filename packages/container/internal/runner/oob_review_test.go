@@ -6,6 +6,8 @@
 package runner
 
 import (
+	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"testing"
@@ -192,4 +194,50 @@ func TestToSSE_OOBCallbackTaxonomy(t *testing.T) {
 	assert.Equal(t, []string{"CWE-78"}, sse.CWEIDs)
 	assert.NotContains(t, strings.Join(sse.OWASPCategory, ","), "A10")
 	assert.Contains(t, res.AnalyzerFindings[0].Evidence, "param=field host")
+}
+
+// A listener whose connection cap is full drops the next callback, and the run's summary says its
+// OOB results may be incomplete.
+func TestOOBListener_ConnectionCapWarnsInSummary(t *testing.T) {
+	l, err := oob.ListenHTTP("127.0.0.1:0", oob.HTTPOptions{}, nil)
+	require.NoError(t, err)
+	var conns []net.Conn
+	defer func() {
+		// Reset, not closed: a closed connection waits in TIME_WAIT, and a repeated run
+		// (-count) of hundreds of them runs out of loopback ports.
+		for _, c := range conns {
+			_ = c.(*net.TCPConn).SetLinger(0)
+			_ = c.Close()
+		}
+		_ = l.Close()
+	}()
+	for range 256 + 1 { // the cap's idle connections, then one more
+		c, err := net.Dial("tcp", l.Addr().String())
+		require.NoError(t, err)
+		conns = append(conns, c)
+	}
+	last := conns[len(conns)-1]
+	_ = last.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _ = last.Read(make([]byte, 1))
+	require.Positive(t, l.Dropped())
+
+	r := New(&swagger.Config{BaseURL: "https://api.example.com"}, nil)
+	defer r.Close()
+	r.SetOOBDropCounter(l.Dropped)
+	ch := r.Subscribe()
+	defer r.Unsubscribe(ch)
+	r.logCompletionSummary(swagger.RunStats{})
+	var out strings.Builder
+	deadline := time.After(time.Second)
+	for !strings.Contains(out.String(), "callbacks dropped") {
+		select {
+		case evt := <-ch:
+			if m, ok := evt.Data.(map[string]any); ok && evt.Type == "runner_log" {
+				out.WriteString(fmt.Sprint(m["message"]) + "\n")
+			}
+		case <-deadline:
+			t.Fatalf("no dropped-callbacks warning in the summary:\n%s", out.String())
+		}
+	}
+	assert.Contains(t, out.String(), "OOB results may be incomplete")
 }

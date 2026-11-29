@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -315,4 +316,100 @@ func TestInteractionClean_Bounds(t *testing.T) {
 	assert.True(t, strings.HasPrefix(in.UserAgent, "éé"))
 	assert.Equal(t, "GETX: y", in.Method)
 	assert.False(t, in.At.IsZero())
+}
+
+// Connections over the cap are closed and counted with the rate limit's drops: a flood of idle
+// connections cannot hold callbacks back unseen.
+func TestListenHTTP_ConnectionCapCountsDrops(t *testing.T) {
+	var first atomic.Int32
+	l, err := ListenHTTP("127.0.0.1:0", HTTPOptions{OnFirstDrop: func() { first.Add(1) }}, nil)
+	require.NoError(t, err)
+	conns := make([]net.Conn, 0, maxHTTPConns)
+	defer func() {
+		// Reset, not closed: a closed connection waits in TIME_WAIT, and a repeated run
+		// (-count) of hundreds of them runs out of loopback ports.
+		for _, c := range conns {
+			_ = c.(*net.TCPConn).SetLinger(0)
+			_ = c.Close()
+		}
+		_ = l.Close()
+	}()
+	for range maxHTTPConns {
+		c, err := net.Dial("tcp", l.Addr().String())
+		require.NoError(t, err)
+		conns = append(conns, c) // idle: sends nothing
+	}
+	over, err := net.Dial("tcp", l.Addr().String())
+	require.NoError(t, err)
+	conns = append(conns, over)
+	_ = over.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = over.Read(make([]byte, 1))
+	require.Error(t, err, "the connection over the cap is closed")
+	assert.NotErrorIs(t, err, os.ErrDeadlineExceeded, "closed at once, not left waiting")
+	assert.GreaterOrEqual(t, l.Dropped(), int64(1))
+	assert.EqualValues(t, 1, first.Load(), "the run is warned that results may be incomplete")
+}
+
+// pipeListener hands out the server ends of in-memory connections.
+type pipeListener struct{ conns chan net.Conn }
+
+func (p *pipeListener) Accept() (net.Conn, error) {
+	c, ok := <-p.conns
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	return c, nil
+}
+func (p *pipeListener) Close() error   { return nil }
+func (p *pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// The first connection over the cap is closed and counted; a place is given back when its
+// connection closes, once.
+func TestConnLimitListener_ReleasesOnClose(t *testing.T) {
+	inner := &pipeListener{conns: make(chan net.Conn, 8)}
+	var d dropCounter
+	l := newConnLimitListener(inner, 2, &d)
+	push := func() net.Conn {
+		srv, cli := net.Pipe()
+		inner.conns <- srv
+		return cli
+	}
+	push()
+	push()
+	a, err := l.Accept()
+	require.NoError(t, err)
+	b, err := l.Accept()
+	require.NoError(t, err)
+	defer b.Close()
+
+	over := push()
+	got := make(chan net.Conn, 1)
+	go func() {
+		c, err := l.Accept()
+		if err == nil {
+			got <- c
+		}
+	}()
+	_ = over.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = over.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, io.EOF, "the connection over the cap is closed at once")
+	assert.EqualValues(t, 1, d.n.Load())
+
+	require.NoError(t, a.Close())
+	_ = a.Close() // a second close gives nothing more back
+	push()
+	select {
+	case c := <-got:
+		defer c.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the place a closed connection gave back was not reused")
+	}
+	// Both places are taken again: the next one is dropped.
+	go func() { _, _ = l.Accept() }() // returns net.ErrClosed once inner is closed
+	next := push()
+	_ = next.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = next.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, io.EOF)
+	assert.EqualValues(t, 2, d.n.Load())
+	close(inner.conns)
 }

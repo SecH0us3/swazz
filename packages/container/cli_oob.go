@@ -194,7 +194,7 @@ func (s *oobSetup) start(r *runner.Runner, runID string) error {
 	}
 	onDrop := func(listener string) func() {
 		return func() {
-			logger.Warn("[OOB] The %s listener is dropping callbacks at its rate limit; OOB results may be incomplete", listener)
+			logger.Warn("[OOB] The %s listener is dropping callbacks at its rate limit or connection cap; OOB results may be incomplete", listener)
 		}
 	}
 	var err error
@@ -217,7 +217,7 @@ func (s *oobSetup) start(r *runner.Runner, runID string) error {
 	return nil
 }
 
-// dropped is the number of callbacks the listeners dropped at their rate limit.
+// dropped is the number of callbacks the listeners dropped at their rate limit or connection cap.
 func (s *oobSetup) dropped() int64 {
 	var n int64
 	if s.http != nil {
