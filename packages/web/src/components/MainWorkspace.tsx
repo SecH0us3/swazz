@@ -26,7 +26,7 @@ import type { QueryOptions } from '../hooks/useDb.js';
 import type { ResultSummary } from '../hooks/useRunner.js';
 import { categorizeFinding } from '../utils/findings.js';
 import { extractErrorSubtype, getCleanDedupeKey } from '../utils/errors.js';
-import { useFeatureGate } from '../hooks/useFeatureGate.js';
+import { useFeatureGate, isGateLockFinal } from '../hooks/useFeatureGate.js';
 import { replaceNavigation } from '../utils/appRoute.js';
 import { FEATURE_REPORT_EXPORTS, FEATURE_CLOUD_HISTORY } from '@swazz/shared';
 import { sanitizeTargetUrl } from '../utils/url.js';
@@ -273,14 +273,17 @@ export function MainWorkspace({
     // A tab whose button is not shown cannot stay open, from a link or Back included. These are
     // corrections, not navigation, so they rewrite the current history entry.
     const licenseKnown = useAppStore((state) => state.licenseStatus !== null);
+    // Compare renders only when it can be opened; until then Scan History shows.
+    const canCompare = !!compareRunIdA && !!compareRunIdB && gateCloudHistory.unlocked;
+    const compareLockFinal = isGateLockFinal(gateCloudHistory, licenseKnown);
     useEffect(() => {
         if (!isAnalysisEnabled && (activeTab === 'findings' || activeTab === 'owasp')) {
             replaceNavigation(() => useAppStore.setState({ activeTab: 'logs' }));
-        } else if (activeTab === 'compare' && (!compareRunIdA || !compareRunIdB || (licenseKnown && !gateCloudHistory.unlocked))) {
+        } else if (activeTab === 'compare' && (!compareRunIdA || !compareRunIdB || compareLockFinal)) {
             // The scans to compare are picked in Scan History and are not part of the URL.
             replaceNavigation(() => useAppStore.setState({ activeTab: 'history' }));
         }
-    }, [isAnalysisEnabled, activeTab, compareRunIdA, compareRunIdB, licenseKnown, gateCloudHistory.unlocked]);
+    }, [isAnalysisEnabled, activeTab, compareRunIdA, compareRunIdB, compareLockFinal]);
 
     const hasActivity = !!inspectorRunId || config.endpoints.length > 0;
 
@@ -721,7 +724,7 @@ export function MainWorkspace({
                                     onUpdateCount={setOwaspFindingsCount}
                                 />
                             )}
-                            {activeTab === 'compare' && (
+                            {activeTab === 'compare' && canCompare && (
                                 <ComparePage
                                     runs={runs}
                                     queryResults={queryResults}

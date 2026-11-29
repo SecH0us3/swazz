@@ -298,3 +298,19 @@ export function writeLastProjectId(id: string): void {
         // storage unavailable: nothing to remember
     }
 }
+
+/**
+ * A deliberate sign-out forgets where this browser was: the last used project and a pending OAuth
+ * return, and the address goes back to `/`, so the next person to sign in here does not land in
+ * the previous user's project. Session expiry (a 401) does not call this: it keeps the link, so the
+ * same user signs in again and returns to it.
+ */
+export function forgetNavigation(): void {
+    try {
+        localStorage.removeItem(LAST_PROJECT_KEY);
+        sessionStorage.removeItem(RETURN_TO_KEY);
+    } catch {
+        // storage unavailable: nothing was remembered
+    }
+    window.history.replaceState(null, '', '/');
+}

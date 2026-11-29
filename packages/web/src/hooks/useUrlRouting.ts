@@ -54,7 +54,8 @@ export function useUrlRouting({ enabled, waitForProjects }: UrlRoutingOptions): 
         if (!enabled) return;
 
         let route = parseAppPath(window.location.pathname);
-        if (!route) {
+        // Only the OAuth callback lands on `/`; any other path that names no route is just wrong.
+        if (!route && window.location.pathname === '/') {
             let returnTo: AppRoute | null = null;
             try {
                 returnTo = consumeReturnTo(sessionStorage);
@@ -81,18 +82,22 @@ export function useUrlRouting({ enabled, waitForProjects }: UrlRoutingOptions): 
 
         // Runs on every store update (many per second during a scan): keep it to comparisons.
         const sync = (state: AppState) => {
-            if (waitForProjects && !state.activeProject && !state.projectsLoaded) return;
+            const route = routeFromState({
+                activeTab: state.activeTab,
+                activeProjectId: state.activeProject?.id ?? null,
+                projectSettingsSection: state.projectSettingsSection,
+                userSettingsSection: state.userSettingsSection,
+            });
+            // A project view cannot be written before the project is known; account settings and
+            // About can.
+            const projectView = route.view === 'workspace' || route.view === 'project_settings';
+            if (projectView && waitForProjects && !state.activeProject && !state.projectsLoaded) return;
             if (state.activeProject && state.activeProject.id !== rememberedProjectId) {
                 rememberedProjectId = state.activeProject.id;
                 writeLastProjectId(rememberedProjectId);
             }
 
-            const path = serializeAppRoute(routeFromState({
-                activeTab: state.activeTab,
-                activeProjectId: state.activeProject?.id ?? null,
-                projectSettingsSection: state.projectSettingsSection,
-                userSettingsSection: state.userSettingsSection,
-            }));
+            const path = serializeAppRoute(route);
             const replace = !settled || currentNavigationMode() === 'replace';
             settled = true;
             if (path === window.location.pathname) return;

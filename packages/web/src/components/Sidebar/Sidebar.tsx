@@ -133,7 +133,7 @@ export function Sidebar({
         <aside className={`sidebar ${className || ''}`} style={style}>
             {authEnabled && token && (
                 <div className="sidebar-project-selector">
-                    <ProjectSelector />
+                    <ProjectSelector token={token} />
                 </div>
             )}
 

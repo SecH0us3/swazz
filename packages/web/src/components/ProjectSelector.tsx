@@ -6,14 +6,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import type { Project } from '../types.js';
 import { useAppStore, selectProjectPatch } from '../store/appStore.js';
-import { parseAppPath, pickInitialProject, readLastProjectId, routeProjectId } from '../utils/appRoute.js';
+import { useProjectList } from '../hooks/useProjectList.js';
 import { fetchProjects, createProject } from '../services/projectService.js';
 import { useToast } from '../hooks/useToast.js';
 import { DOCS } from '../utils/docsLinks.js';
 import { ExternalLinkIcon } from './Shared/DocsLink.js';
 
 
-export function ProjectSelector() {
+export function ProjectSelector({ token }: { token?: string | null }) {
     const projects = useAppStore(state => state.projects);
     const setProjects = (projs: Project[]) => useAppStore.setState({ projects: projs });
     const activeProject = useAppStore(state => state.activeProject);
@@ -38,21 +38,8 @@ export function ProjectSelector() {
         }
     };
 
-    useEffect(() => {
-        fetchProjects()
-            .then(projs => {
-                if (useAppStore.getState().activeProject) {
-                    useAppStore.setState({ projects: projs, projectsLoaded: true });
-                    return;
-                }
-                // Open the project the URL names (a deep link or a reload), else the last one used.
-                const urlProjectId = routeProjectId(parseAppPath(window.location.pathname));
-                const { project, missing } = pickInitialProject(projs, urlProjectId, readLastProjectId());
-                useAppStore.setState({ projects: projs, projectsLoaded: true, activeProject: project });
-                if (missing) showToast('The project in this link is not available. It may have been deleted, or you no longer have access to it.', 'info');
-            })
-            .catch(() => {});
-    }, []);
+    // Reads the project list and settles the active project (URL, last used, first); see the hook.
+    useProjectList(token);
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {

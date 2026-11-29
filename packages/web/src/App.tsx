@@ -23,6 +23,7 @@ import { useTheme } from './hooks/useTheme.js';
 import { MainWorkspace } from './components/MainWorkspace.js';
 import { useAppStore, selectProjectPatch } from './store/appStore.js';
 import { useUrlRouting } from './hooks/useUrlRouting.js';
+import { forgetNavigation } from './utils/appRoute.js';
 import { useShallow } from 'zustand/react/shallow';
 import { HotkeysHelpModal } from './components/Shared/HotkeysHelpModal.js';
 import { useAuth } from './hooks/useAuth.js';
@@ -48,6 +49,12 @@ const PROXY_URL = (import.meta.env.VITE_PROXY_URL || '').replace(/\/$/, '');
 
 export default function App() {
     const { authEnabled, githubAuthEnabled, gitlabAuthEnabled, token, isGuest, isLoading, login, register, continueAsGuest, logout } = useAuth();
+    // An explicit sign-out (menu, deletion screen) also forgets this browser's last project and
+    // link; session expiry calls logout() alone and keeps the link for the same user.
+    const signOut = useCallback(() => {
+        forgetNavigation();
+        logout();
+    }, [logout]);
     const { theme, toggleTheme } = useTheme();
     const { toasts, showToast, dismissToast } = useToast();
     const { enabled: tipsEnabled, currentTip, dismissTip, setEnabled: setTipsEnabled, showOnEntry } = useTips();
@@ -913,7 +920,7 @@ export default function App() {
                     }));
                     showToast('Account deletion cancelled successfully', 'success');
                 }}
-                onLogout={logout}
+                onLogout={signOut}
             />
         );
     }
@@ -943,7 +950,7 @@ export default function App() {
                 authEnabled={authEnabled}
                 token={token}
                 isGuest={isGuest}
-                onLogout={logout}
+                onLogout={signOut}
                 onOpenRegisterModal={() => setIsRegisterModalOpen(true)}
                 baseUrl={displayUrl}
                 onChangeBaseUrl={(url) => {

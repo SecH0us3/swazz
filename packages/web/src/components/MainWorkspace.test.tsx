@@ -18,7 +18,8 @@ vi.mock('../hooks/useToast.js', () => ({
 
 let mockGateState = { unlocked: true, gateType: 'open', lockMessage: '' };
 
-vi.mock('../hooks/useFeatureGate.js', () => ({
+vi.mock('../hooks/useFeatureGate.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../hooks/useFeatureGate.js')>()),
     useFeatureGate: () => mockGateState,
 }));
 
@@ -278,6 +279,33 @@ describe('MainWorkspace Component', () => {
         expect(screen.getByTestId('mock-history-page')).toBeInTheDocument();
         expect(replaceSpy).toHaveBeenCalled();
         replaceSpy.mockRestore();
+    });
+
+    it('never renders Compare from a link while Cloud History is locked, and rewrites it without a session', async () => {
+        mockGateState = { unlocked: false, gateType: 'paid', lockMessage: 'Locked' };
+        useAppStore.setState({ activeTab: 'compare', compareRunIdA: 'run-a', compareRunIdB: 'run-b', licenseStatus: null });
+        render(<MainWorkspace {...defaultProps} />);
+        expect(screen.queryByTestId('mock-compare-page')).not.toBeInTheDocument();
+        // no swazz_token: no license will load, so the lock is final right away
+        await waitFor(() => expect(useAppStore.getState().activeTab).toBe('history'));
+    });
+
+    it('keeps a Compare link while a signed-in license is loading, without rendering Compare', async () => {
+        localStorage.setItem('swazz_token', 't');
+        mockGateState = { unlocked: false, gateType: 'paid', lockMessage: 'Locked' };
+        useAppStore.setState({ activeTab: 'compare', compareRunIdA: 'run-a', compareRunIdB: 'run-b', licenseStatus: null });
+        render(<MainWorkspace {...defaultProps} />);
+        await new Promise(r => setTimeout(r, 0));
+        expect(useAppStore.getState().activeTab).toBe('compare');
+        expect(screen.queryByTestId('mock-compare-page')).not.toBeInTheDocument();
+    });
+
+    it('rewrites a Compare link at once for a coming-soon gate', async () => {
+        localStorage.setItem('swazz_token', 't');
+        mockGateState = { unlocked: false, gateType: 'coming_soon', lockMessage: 'Soon' };
+        useAppStore.setState({ activeTab: 'compare', compareRunIdA: 'run-a', compareRunIdB: 'run-b', licenseStatus: null });
+        render(<MainWorkspace {...defaultProps} />);
+        await waitFor(() => expect(useAppStore.getState().activeTab).toBe('history'));
     });
 
     it('renders Compare tab when both compare run IDs are set', () => {

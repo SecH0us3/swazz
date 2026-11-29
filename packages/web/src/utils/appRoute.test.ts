@@ -8,6 +8,7 @@ import {
     PROJECT_SETTINGS_SECTIONS,
     USER_SETTINGS_SECTIONS,
     consumeReturnTo,
+    forgetNavigation,
     currentNavigationMode,
     isWorkspaceTab,
     parseAppPath,
@@ -196,5 +197,17 @@ describe('last used project', () => {
         expect(readLastProjectId()).toBe('p-1');
         localStorage.setItem('swazz_last_project', '<b>x</b>');
         expect(readLastProjectId()).toBeNull();
+    });
+});
+
+describe('forgetNavigation', () => {
+    it('clears the last project and a pending return, and goes back to the root path', () => {
+        localStorage.setItem('swazz_last_project', 'p-1');
+        rememberReturnTo('/settings/mcp', sessionStorage);
+        window.history.replaceState(null, '', '/projects/p-1/logs?x=1');
+        forgetNavigation();
+        expect(readLastProjectId()).toBeNull();
+        expect(consumeReturnTo(sessionStorage)).toBeNull();
+        expect(`${window.location.pathname}${window.location.search}`).toBe('/');
     });
 });

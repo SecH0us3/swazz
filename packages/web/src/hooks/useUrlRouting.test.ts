@@ -152,6 +152,25 @@ describe('useUrlRouting', () => {
         expect(pushSpy).not.toHaveBeenCalled();
     });
 
+    it('writes non-project views while the project list is still loading', () => {
+        useAppStore.setState({ activeProject: null, projects: [], projectsLoaded: false });
+        goTo('/projects/p2/findings');
+        renderHook(() => useUrlRouting({ enabled: true, waitForProjects: true }));
+        act(() => useAppStore.setState({ activeTab: 'settings', userSettingsSection: 'mcp' }));
+        expect(path()).toBe('/settings/mcp');
+        act(() => useAppStore.setState({ activeTab: 'about' }));
+        expect(path()).toBe('/about');
+    });
+
+    it('writes the URL once a failed project load stops the wait', () => {
+        useAppStore.setState({ activeProject: null, projects: [], projectsLoaded: false });
+        goTo('/projects/p2/findings');
+        renderHook(() => useUrlRouting({ enabled: true, waitForProjects: true }));
+        act(() => replaceNavigation(() => useAppStore.setState({ projectsLoaded: true })));
+        expect(path()).toBe('/findings');
+        expect(pushSpy).not.toHaveBeenCalled();
+    });
+
     it('uses project-less paths when there are no projects', () => {
         useAppStore.setState({ activeProject: null, projects: [], projectsLoaded: false });
         goTo('/findings');
@@ -183,6 +202,14 @@ describe('useUrlRouting', () => {
         expect(path()).toBe('/projects/p2/settings/webhooks');
         expect(sessionStorage.getItem('swazz_return_to')).toBeNull();
         expect(pushSpy).not.toHaveBeenCalled();
+    });
+
+    it('consumes the remembered route only on the root path', () => {
+        rememberReturnTo('/projects/p2/settings/webhooks', sessionStorage);
+        goTo('/no-such-view');
+        renderHook(() => useUrlRouting({ enabled: true, waitForProjects: true }));
+        expect(useAppStore.getState().activeTab).toBe('heatmap');
+        expect(sessionStorage.getItem('swazz_return_to')).not.toBeNull();
     });
 
     it('ignores the remembered route when the URL already names one', () => {

@@ -22,7 +22,7 @@ import { AuditTrailTab } from './ProjectSettings/AuditTrailTab.js';
 import { WebhooksTab } from './ProjectSettings/WebhooksTab.js';
 import { AuthSequenceTab } from './ProjectSettings/AuthSequenceTab.js';
 import { WafAnalysisTab } from './ProjectSettings/WafAnalysisTab.js';
-import { useFeatureGate, type FeatureGate } from '../hooks/useFeatureGate.js';
+import { useFeatureGate, isGateLockFinal, type FeatureGate } from '../hooks/useFeatureGate.js';
 import { useToast } from '../hooks/useToast.js';
 import { FEATURE_ENTERPRISE, FEATURE_AI_REMEDIATION_PRO, FEATURE_SCHEDULED_RUNS, FEATURE_DOMAIN_RECON } from '@swazz/shared';
 import { DocsLink, SettingsResourceLinks } from './Shared/DocsLink.js';
@@ -85,17 +85,12 @@ export function ProjectSettings() {
     };
     const sectionGate = sectionGates[requestedSubTab];
     const activeSubTab: ProjectSettingsSubTab = sectionGate && !sectionGate.unlocked ? 'general' : requestedSubTab;
-    const sectionLocked = activeSubTab !== requestedSubTab;
-    const sectionGateType = sectionGate?.gateType;
+    // Rewrite the link only once the lock is final (see isGateLockFinal).
+    const sectionLockFinal = !!sectionGate && isGateLockFinal(sectionGate, licenseStatus !== null);
     useEffect(() => {
-        if (!sectionLocked) return;
-        // Every paid gate reads locked until the license has loaded: rewrite the link only then.
-        const hasSession = (() => {
-            try { return !!localStorage.getItem('swazz_token'); } catch { return false; }
-        })();
-        if (sectionGateType === 'paid' && !licenseStatus && hasSession) return;
+        if (!sectionLockFinal) return;
         replaceNavigation(() => useAppStore.setState({ projectSettingsSection: 'general' }));
-    }, [sectionLocked, sectionGateType, licenseStatus]);
+    }, [sectionLockFinal]);
 
     // Runners state (kept in parent for count badge in tab navigation)
     const [runners, setRunners] = useState<Runner[]>([]);

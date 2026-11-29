@@ -145,6 +145,9 @@ export function selectProjectPatch(project: Project | null): Partial<AppState> {
         liveCount: 0,
         selectedResult: null,
         heatmapFilter: null,
+        // the scans picked for Compare belong to the previous project
+        compareRunIdA: null,
+        compareRunIdB: null,
     };
 }
 
