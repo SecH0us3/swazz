@@ -719,3 +719,39 @@ func TestParseSwagger2_FormDataFileUpload(t *testing.T) {
 		assert.Empty(t, mpEp.Schema.Properties["notes"].Format)
 	})
 }
+
+func TestParseSpec_Deprecated(t *testing.T) {
+	t.Parallel()
+	specRaw := `{
+		"openapi": "3.0.0",
+		"paths": {
+			"/v1/users": {
+				"get": {"deprecated": true, "responses": {"200": {"description": "OK"}}},
+				"post": {"deprecated": false, "responses": {"200": {"description": "OK"}}}
+			},
+			"/v2/users": {
+				"get": {"responses": {"200": {"description": "OK"}}},
+				"put": {"deprecated": "true", "responses": {"200": {"description": "OK"}}}
+			}
+		}
+	}`
+	result, err := ParseSpec(json.RawMessage(specRaw))
+	require.NoError(t, err)
+	got := map[string]bool{}
+	for _, ep := range result.Endpoints {
+		got[ep.Method+" "+ep.Path] = ep.Deprecated
+	}
+	assert.Equal(t, map[string]bool{
+		"GET /v1/users":  true,
+		"POST /v1/users": false,
+		"GET /v2/users":  false,
+		"PUT /v2/users":  false, // a string is not OpenAPI's boolean field
+	}, got)
+
+	// YAML specs go through the same parser.
+	yamlSpec := "swagger: '2.0'\npaths:\n  /old:\n    get:\n      deprecated: true\n      responses:\n        '200':\n          description: OK\n"
+	yr, err := ParseRawSpec([]byte(yamlSpec))
+	require.NoError(t, err)
+	require.Len(t, yr.Endpoints, 1)
+	assert.True(t, yr.Endpoints[0].Deprecated)
+}

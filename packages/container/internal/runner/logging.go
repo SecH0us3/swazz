@@ -16,6 +16,7 @@ import (
 
 	"swazz-engine/internal/license"
 	"swazz-engine/internal/logger"
+	"swazz-engine/internal/redact"
 	"swazz-engine/internal/swagger"
 )
 
@@ -218,22 +219,10 @@ func formatDuration(ms int64) string {
 	return fmt.Sprintf("%dh", hr)
 }
 
-// maskSensitiveString masks secret strings (tokens, keys, passwords).
+// maskSensitiveString masks secret strings (tokens, keys, passwords). It is redact.Secret, the
+// rule the analyzers' evidence uses too.
 func maskSensitiveString(s string) string {
-	if s == "" {
-		return ""
-	}
-	if strings.HasPrefix(strings.ToLower(s), "bearer ") {
-		token := s[7:]
-		if len(token) <= 6 {
-			return "Bearer ****"
-		}
-		return "Bearer " + token[:3] + "..." + token[len(token)-3:]
-	}
-	if len(s) <= 6 {
-		return "****"
-	}
-	return s[:2] + "..." + s[len(s)-2:]
+	return redact.Secret(s)
 }
 
 // isSensitiveHeader checks if a header name indicates sensitive authorization data.

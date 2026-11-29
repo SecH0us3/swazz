@@ -536,3 +536,18 @@ func TestToSARIF(t *testing.T) {
 		})
 	}
 }
+
+func TestSARIFRuleMetadata_WeakTokenAndDeprecated(t *testing.T) {
+	t.Parallel()
+	if got := cweForRule("swazz/weak-token"); got != "613" {
+		t.Errorf("cweForRule(weak-token) = %q", got)
+	}
+	if got := cweForRule("swazz/deprecated-api-leak"); got != "1059" {
+		t.Errorf("cweForRule(deprecated-api-leak) = %q", got)
+	}
+	for _, id := range []string{"swazz/weak-token", "swazz/deprecated-api-leak"} {
+		if d := descriptionForRule(id); d == "Unexpected behavior detected by fuzzing" {
+			t.Errorf("%s has no rule description", id)
+		}
+	}
+}

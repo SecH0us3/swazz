@@ -261,6 +261,10 @@ func cweForRule(ruleID string) string {
 		return "639"
 	case "swazz/unauthorized-access":
 		return "306"
+	case "swazz/weak-token":
+		return "613"
+	case "swazz/deprecated-api-leak":
+		return "1059"
 	case "swazz/sensitive-data-leak", "swazz/response-size-anomaly":
 		return "200"
 	case "swazz/no-rate-limit":
@@ -308,6 +312,12 @@ func descriptionForRule(ruleID string) string {
 	}
 	if ruleID == "swazz/network-error" {
 		return "Network error during fuzzing"
+	}
+	if ruleID == "swazz/weak-token" {
+		return "Weak session token: JWT without exp, over-long JWT lifetime, or guessable opaque token"
+	}
+	if ruleID == "swazz/deprecated-api-leak" {
+		return "Operation marked deprecated in the OpenAPI spec is still served"
 	}
 	matches := statusCodeRegex.FindStringSubmatch(ruleID)
 	if len(matches) == 2 {

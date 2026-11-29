@@ -96,7 +96,16 @@ func EvaluateOWASPAPI(ctx *ClassificationContext) []ClassificationMatch {
 	}
 
 	// API2:2023 Broken Authentication
-	if ruleID == "swazz/unauthorized-access" || ruleID == "swazz/weak-token" {
+	if ruleID == "swazz/weak-token" {
+		// The CWE depends on the weakness (CWE-613 lifetime, CWE-331 entropy): the analyzer sets it.
+		matches = append(matches, ClassificationMatch{
+			Category:   "API2:2023 Broken Authentication",
+			Standard:   "OWASP_API_2023",
+			Weight:     0.9,
+			Confidence: "HIGH",
+			Reason:     "The API issues session tokens that never expire, live too long, or are guessable",
+		})
+	} else if ruleID == "swazz/unauthorized-access" {
 		if isSensitiveAuthOrBusinessFlow(path) {
 			matches = append(matches, ClassificationMatch{
 				Category:   "API2:2023 Broken Authentication",

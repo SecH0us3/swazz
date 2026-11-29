@@ -120,6 +120,8 @@ func (r *Runner) initRun(parentCtx context.Context) (context.Context, error) {
 	}
 	r.initAutoChain()
 	r.logScanTargets()
+	r.analyzer.ResetRun()
+	r.indexDeprecatedOps()
 
 	stats := newStatsPipe()
 	r.stats.Store(stats)

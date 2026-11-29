@@ -682,6 +682,9 @@ func (r *Runner) sendRequest(
 				BaselineTimeMs:  baselineTime,
 				TimeThresholdMs: r.config.Settings.TimeAnomalyThresholdMs,
 				Settings:        r.config.Settings,
+				Deprecated:      r.isDeprecatedOp(method, originalPath),
+				SentHeaders:     mergedHeaders,
+				SentCookies:     cookies,
 			})
 			result.AnalyzerFindings = r.analyzer.Analyze(input)
 			analyzer.ReleaseInput(input)

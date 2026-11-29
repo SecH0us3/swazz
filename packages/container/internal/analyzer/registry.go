@@ -13,13 +13,18 @@ import (
 // AnalyzerRegistry aggregates multiple response analyzers and executes them in sequence.
 type AnalyzerRegistry struct {
 	analyzers []ResponseAnalyzer
+	// reported is what the once-per-run passive checks (weak-token, deprecated-api-leak) have
+	// reported; ResetRun empties it when a new run starts.
+	reported *onceSet
 }
 
 // NewRegistry instantiates the default set of response body analyzers for one run: the SSTI
 // analyzer recognises the randomized expressions that run registered in sstiStore. With a nil
 // store it recognises only the fixed 7*7 and 7+'7' probes.
 func NewRegistry(sstiStore *sstistore.Store) *AnalyzerRegistry {
+	reported := &onceSet{}
 	return &AnalyzerRegistry{
+		reported: reported,
 		analyzers: []ResponseAnalyzer{
 			&XSSAnalyzer{},
 			&SQLiAnalyzer{},
@@ -47,7 +52,16 @@ func NewRegistry(sstiStore *sstistore.Store) *AnalyzerRegistry {
 			NewWSStatusAnalyzer(),
 			&MCPStatusAnalyzer{},
 			&FileUploadAnalyzer{},
+			&WeakTokenAnalyzer{seen: reported},
+			&DeprecatedAPIAnalyzer{seen: reported},
 		},
+	}
+}
+
+// ResetRun forgets what the once-per-run checks reported, for a new run of the same registry.
+func (r *AnalyzerRegistry) ResetRun() {
+	if r != nil && r.reported != nil {
+		r.reported.clear()
 	}
 }
 

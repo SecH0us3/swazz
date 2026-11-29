@@ -171,11 +171,14 @@ Unknown keys are ignored, so a misspelled key silently falls back to its default
     - **Sensitive Data**: API keys, credentials, JWTs, and internal IPs.
     - **CRLF & Header Injection**: reflections of HTTP headers, unauthorized `Set-Cookie` injections, and CORS origin reflections (`Access-Control-Allow-Origin`).
     - **Response Size Anomalies**: responses significantly larger than the endpoint baseline size, indicating potential data exfiltration.
+    - **Weak Session Tokens** (`swazz/weak-token`): JWTs without `exp`, over-long JWT access tokens, and guessable opaque session tokens the API issues (see [Weak Tokens & Deprecated Operations](#weak-token)).
+    - **Deprecated Operations Still Served** (`swazz/deprecated-api-leak`): operations the OpenAPI spec marks `deprecated: true` that still answer `2xx` (see [Weak Tokens & Deprecated Operations](#deprecated-api-leak)).
     Default is `true`.
   - **`enable_differential_analysis`**: (Boolean) If `true`, enables deep AST structural fingerprint comparison, dynamic entity creation harvesting, and cross-identity replay chains to detect BOLA/IDOR and Schema Drift / Privilege Escalation vulnerabilities. Default is `false`.
   - **`enable_security_headers_analysis`**: (Boolean) If `true`, enables passive HTTP security header analysis (HSTS, Content-Security-Policy, X-Content-Type-Options, X-Frame-Options, Server version leakage). Default is `false` to avoid repetitive header noise and focus scan output on critical API vulnerabilities.
   - **`enable_upload_follow_up`**: (Boolean) Enables same-origin follow-up `GET` verification for verifiable file-upload probes (stored SVG XSS, GIF polyglot, PNG `tEXt`, truncated/RTL filenames). Default is `true`.
   - **`enable_eicar_probe`**: (Boolean) Opt-in toggle for the 68-byte EICAR antivirus test probe (`swazz-eicar.txt`). Default is `false` because it triggers AV/EDR alerts on scanned targets.
+  - **`weak_token_max_lifetime_hours`**: (Integer) Longest lifetime (`exp - iat`) a JWT access token may have before `swazz/weak-token` reports it. Unset or `0` means the default, `24`; a negative value turns the lifetime check off. Refresh tokens are never held to it (see [Weak Tokens & Deprecated Operations](#weak-token)).
   - **`response_size_anomaly_multiplier`**: (Float) The ratio multiplier above baseline response size required to trigger a `swazz/response-size-anomaly` warning (e.g., `5.0` for 5x larger than baseline). Default is `5.0`.
   - **`iterations_per_profile`**: (Integer) Number of fuzzing iterations to run per profile.
   - **`timeout_ms`**: (Integer) Request timeout limit in milliseconds.
@@ -492,6 +495,43 @@ For unsafe HTTP write requests (`POST`, `PUT`, `PATCH`, `DELETE`), Swazz dynamic
    - Overwrites or inserts CSRF headers matching `X-CSRF-Token`, `X-XSRF-Token`, or any customized headers containing `csrf`/`xsrf` with the latest extracted token.
    - Updates any keys containing `csrf` or `xsrf` in the request payload body (for JSON and url-encoded forms) with the fresh active token.
 
+## Weak Tokens & Deprecated Operations {#weak-token}
+
+Both checks are passive: they read the responses and the session the scan already has, and send no extra requests. They run when `analyze_response_body` is on (the default).
+
+### `swazz/weak-token`
+
+**Where tokens are read from**
+
+| Source | JWT checks | Opaque entropy check |
+| --- | --- | --- |
+| A JSON response body: a JWT in any field, or the value of a session-token field (`token`, `access_token`, `session_id`, `sid`, `id_token`, `refresh_token`, …) | ✅ | ✅ for session-token fields |
+| A plain-text body that is just a JWT | ✅ | — |
+| `Set-Cookie` (cookies being cleared with `Max-Age=0` or a past `Expires` are skipped) | ✅ any cookie | ✅ session-like names (`*sess*`, `*token*`, `*sid`, `jwt`, `auth`; never `csrf`/`xsrf`) |
+| Response headers `Authorization`, `X-Auth-Token`, `X-Access-Token`, `X-Session-Token`, `X-Session-Id`, `X-Refresh-Token` | ✅ | ✅ |
+| The session obtained by `auth_sequence` (global headers and cookies it set) — checked once at scan start | ✅ | ✅ |
+| `global_headers` / `cookies` written in the scan configuration — checked once at scan start | ✅ | — (a static value is your choice, not the API's) |
+
+Only `2xx`/`3xx` responses are read, and a value the request itself carried (the scanner's payload echoed back) is skipped. Each weakness is reported **once per operation and token location**, not once per payload. Results from the scan-start session check have the `SESSION` profile; configuration tokens appear under `CONFIG (scan configuration)`.
+
+**What is reported**
+
+| Weakness | Level | CWE | Threshold |
+| --- | --- | --- | --- |
+| JWT without an `exp` claim (or with a non-numeric `exp`) | `warning` | CWE-613 | — |
+| JWT access token whose lifetime is over the limit | `note` | CWE-613 | `exp - iat`, or `exp - now` when `iat` is absent (a lower bound), over `settings.weak_token_max_lifetime_hours` (default **24 h**; negative turns it off). Refresh tokens (by field/cookie name or a `typ`/`token_use` claim containing `refresh`) are exempt. |
+| Opaque session token that is guessable on its face | `warning` | CWE-331 | estimated entropy (`length × log2(alphabet)`) under **64 bits** — the OWASP Session Management minimum — or, for 8+ characters, under **2.0 bits/char** of Shannon entropy (repetitive values). Values under 4 characters and placeholders (`true`, `deleted`, …) are ignored. |
+
+The 24-hour default follows the OAuth 2.0 Security BCP (RFC 9700), which asks for short-lived access tokens; identity providers default to 5 minutes – 1 hour, so a token that outlives a working day is worth a look while 1–12 hour tokens are not reported.
+
+**Masking**: evidence never contains a token. It shows the masked form used in the runner logs (first and last two characters, e.g. `ey...Q9`) — and for tokens under 16 characters not even that (`****`) — plus its length, `alg`, `exp`/`iat` and the entropy estimate. Other claims (`sub`, `email`, …) are not copied. The response body of the fuzz result that carried the token is attached to the finding as for every other rule; session-check results carry no body or request headers.
+
+**Not covered**: `alg: none` acceptance and signature bypasses (that is `swazz/jwt-tampering`), predictability across several tokens (one sample cannot show it), and missing `aud`/`iss` claims (most first-party APIs omit them legitimately, so the check would be noise).
+
+### `swazz/deprecated-api-leak` {#deprecated-api-leak}
+
+An operation the OpenAPI/Swagger spec marks `deprecated: true` that the server still answers with a `2xx` is reported once per operation (`note`, OWASP API9:2023 Improper Assets Management). The evidence names the method, path, status and the `deprecated: true` flag. Only the JSON boolean counts (`"deprecated": "true"` does not), and only operations listed in the spec are looked at — Swazz does not probe for undocumented paths. Deprecated *parameters* are not checked: a `2xx` does not show the server read a parameter it was sent. A spec the coordinator cached before this check existed is served from its cache without the flag until it is parsed again (for example when the spec changes).
+
 ---
 
 ## Managing False Positives & Suppressions 🙈 {#suppressions}
@@ -556,6 +596,8 @@ When specifying a `"rule_id"` in `swazz.ignore.json`, you can target any of the 
 * **`swazz/csp-missing`**: Missing Content Security Policy (CSP) header on HTML pages.
 * **`swazz/csp-unsafe-directive`**: Insecure or overly permissive CSP directives (e.g. `'unsafe-inline'`, `'unsafe-eval'`, or wildcard `*`).
 * **`swazz/response-size-anomaly`**: Anomalous response size differences indicating potential unauthorized data access.
+* **`swazz/weak-token`**: The API issues a JWT without `exp`, a JWT access token valid longer than `weak_token_max_lifetime_hours`, or a guessable opaque session token (OWASP API2:2023, CWE-613 / CWE-331).
+* **`swazz/deprecated-api-leak`**: An operation marked `deprecated: true` in the OpenAPI spec still answers `2xx` (OWASP API9:2023).
 
 
 ### Output Formats

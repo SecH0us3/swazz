@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // WAFDetection describes the outcome of a domain-level WAF fingerprint.
@@ -162,9 +163,12 @@ type ResponseLink struct {
 
 // EndpointConfig describes a single API endpoint extracted from the spec.
 type EndpointConfig struct {
-	Path             string                     `json:"path"`
-	Method           string                     `json:"method"`
-	OperationID      string                     `json:"operationId,omitempty"`
+	Path        string `json:"path"`
+	Method      string `json:"method"`
+	OperationID string `json:"operationId,omitempty"`
+	// Deprecated is the operation's OpenAPI `deprecated: true` flag. The deprecated-api-leak
+	// analyzer reports a deprecated operation the server still answers with a 2xx.
+	Deprecated       bool                       `json:"deprecated,omitempty"`
 	Schema           SchemaProperty             `json:"schema"`
 	ResponseSchema   *SchemaProperty            `json:"responseSchema,omitempty"`
 	Links            []ResponseLink             `json:"links,omitempty"`
@@ -340,6 +344,35 @@ type Settings struct {
 	EnableAutoChaining            *bool                       `json:"enable_auto_chaining,omitempty"`
 	EnableEICARProbe              bool                        `json:"enable_eicar_probe,omitempty"`
 	EnableUploadFollowUp          *bool                       `json:"enable_upload_follow_up,omitempty"`
+	// WeakTokenMaxLifetimeHours is the longest lifetime (exp - iat) the weak-token analyzer
+	// accepts for a JWT access token before reporting it. 0 (unset) means the default, 24 hours;
+	// a negative value turns the lifetime check off. Refresh tokens are never held to it.
+	WeakTokenMaxLifetimeHours int `json:"weak_token_max_lifetime_hours,omitempty"`
+}
+
+// DefaultWeakTokenMaxLifetimeHours is the access-token lifetime the weak-token analyzer accepts
+// when WeakTokenMaxLifetimeHours is unset: a day. Access tokens are meant to be short-lived (OAuth
+// 2.0 Security BCP, RFC 9700 §2.2.2; common IdP defaults are 5 minutes to 1 hour), so a JWT that
+// stays valid for longer than a working day is reported, while 1-12 hour tokens are not.
+const DefaultWeakTokenMaxLifetimeHours = 24
+
+// maxWeakTokenLifetimeHours caps WeakTokenMaxLifetimeHours at a century.
+const maxWeakTokenLifetimeHours = 100 * 365 * 24
+
+// WeakTokenMaxLifetime returns the longest JWT access-token lifetime the weak-token analyzer
+// accepts, and false when the lifetime check is turned off (a negative setting).
+func (s Settings) WeakTokenMaxLifetime() (time.Duration, bool) {
+	switch {
+	case s.WeakTokenMaxLifetimeHours < 0:
+		return 0, false
+	case s.WeakTokenMaxLifetimeHours == 0:
+		return DefaultWeakTokenMaxLifetimeHours * time.Hour, true
+	case s.WeakTokenMaxLifetimeHours > maxWeakTokenLifetimeHours:
+		// time.Duration overflows past ~292 years; a century is "never" for a token.
+		return maxWeakTokenLifetimeHours * time.Hour, true
+	default:
+		return time.Duration(s.WeakTokenMaxLifetimeHours) * time.Hour, true
+	}
 }
 
 // UploadFollowUpEnabled returns true if second-order same-origin GET verification for

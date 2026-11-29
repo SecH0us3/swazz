@@ -39,6 +39,8 @@ export interface EndpointConfig {
     /** Content-Type for the request body (e.g. 'application/x-www-form-urlencoded'). */
     contentType?: string;
     example?: any;
+    /** The spec marks the operation `deprecated: true` (reported by swazz/deprecated-api-leak when still served). */
+    deprecated?: boolean;
 }
 
 // ─── Settings ───────────────────────────────────────────
@@ -108,6 +110,8 @@ export interface SwazzSettings {
     enable_security_headers_analysis?: boolean;
     enable_eicar_probe?: boolean;
     enable_upload_follow_up?: boolean;
+    /** Longest JWT access-token lifetime (hours) before swazz/weak-token reports it. Unset: 24; negative: off. */
+    weak_token_max_lifetime_hours?: number;
     use_llm_prepass?: boolean;
     waf_check_enabled?: boolean;
     enable_smart_triage?: boolean;

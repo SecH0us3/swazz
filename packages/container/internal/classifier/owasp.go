@@ -16,6 +16,10 @@ func OWASPCategories(ruleID string) []string {
 	switch ruleID {
 	case "swazz/bola-idor", "swazz/tenant-isolation-bypass":
 		return []string{"A01:2025 Broken Access Control"}
+	case "swazz/weak-token":
+		return []string{"A07:2025 Authentication Failures"}
+	case "swazz/deprecated-api-leak":
+		return []string{"A02:2025 Security Misconfiguration"}
 	case "swazz/unauthorized-access":
 		return []string{
 			"A07:2025 Authentication Failures",

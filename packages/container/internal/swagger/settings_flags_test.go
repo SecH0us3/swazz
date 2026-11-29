@@ -5,7 +5,11 @@
 
 package swagger
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
 
 func boolPtr(b bool) *bool { return &b }
 
@@ -61,5 +65,30 @@ func TestUploadFollowUpEnabledDefaultAndOverride(t *testing.T) {
 	s.EnableUploadFollowUp = &tr
 	if !s.UploadFollowUpEnabled() {
 		t.Fatal("expected UploadFollowUpEnabled() to return true when explicitly true")
+	}
+}
+
+func TestSettings_WeakTokenMaxLifetime(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		hours int
+		want  time.Duration
+		on    bool
+	}{
+		{0, 24 * time.Hour, true},
+		{1, time.Hour, true},
+		{720, 720 * time.Hour, true},
+		{-1, 0, false},
+		{1 << 40, maxWeakTokenLifetimeHours * time.Hour, true}, // no overflow
+	}
+	for _, c := range cases {
+		got, on := Settings{WeakTokenMaxLifetimeHours: c.hours}.WeakTokenMaxLifetime()
+		if got != c.want || on != c.on {
+			t.Errorf("hours=%d: got (%v, %v), want (%v, %v)", c.hours, got, on, c.want, c.on)
+		}
+	}
+	var s Settings
+	if err := json.Unmarshal([]byte(`{"weak_token_max_lifetime_hours": 72}`), &s); err != nil || s.WeakTokenMaxLifetimeHours != 72 {
+		t.Fatalf("json key not read: %v %d", err, s.WeakTokenMaxLifetimeHours)
 	}
 }

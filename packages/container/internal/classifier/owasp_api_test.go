@@ -121,3 +121,21 @@ func TestOWASPAPICategoriesAndCWEHelpers(t *testing.T) {
 	nilCats := OWASPAPICategories("", "", "", "")
 	assert.Nil(t, nilCats)
 }
+
+func TestWeakTokenAndDeprecatedClassification(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/auth/login", "/api/profile"} {
+		cats := OWASPAPICategories("swazz/weak-token", "POST", path, "")
+		assert.Equal(t, []string{"API2:2023 Broken Authentication"}, cats, path)
+		// The analyzer sets the CWE (613 lifetime, 331 entropy); the table adds none, so a
+		// low-entropy finding is not also tagged as an authentication bypass.
+		assert.Empty(t, CWEIdentifiers("swazz/weak-token", "POST", path, ""), path)
+	}
+	assert.Equal(t, []string{"A07:2025 Authentication Failures"}, OWASPCategories("swazz/weak-token"))
+
+	assert.Equal(t, []string{"API9:2023 Improper Assets Management"}, OWASPAPICategories("swazz/deprecated-api-leak", "GET", "/users", ""))
+	assert.Equal(t, []string{"A02:2025 Security Misconfiguration"}, OWASPCategories("swazz/deprecated-api-leak"))
+
+	// unauthorized-access keeps its own mapping.
+	require.Equal(t, []string{"CWE-306"}, CWEIdentifiers("swazz/unauthorized-access", "GET", "/api/profile", ""))
+}

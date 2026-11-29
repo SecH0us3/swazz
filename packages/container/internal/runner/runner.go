@@ -208,6 +208,12 @@ type Runner struct {
 	uploadFollowUpSeen       sync.Map // map[string]struct{}
 	uploadFollowUpCount      atomic.Int32
 
+	// authIssued holds the session headers and cookies the main auth sequence set (credentialKey),
+	// guarded by configMu; deprecatedOps the operations the spec marks deprecated, keyed
+	// "METHOD path", built by initRun and read-only during the run.
+	authIssued    map[string]credentialOrigin
+	deprecatedOps atomic.Pointer[map[string]bool]
+
 	proxyOnce   sync.Once
 	proxyClient atomic.Pointer[http.Client] // see proxiedClient
 	proxyTurn   atomic.Uint32               // rotation through Settings.ProxyList
@@ -332,6 +338,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.afterInitHook != nil {
 		r.afterInitHook(runCtx)
 	}
+	r.inspectSessionCredentials()
 
 	if r.config.Settings.MaxScanDurationMin > 0 {
 		timerCtx, cancelTimer := context.WithCancel(runCtx)

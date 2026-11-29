@@ -32,6 +32,12 @@ type AnalysisInput struct {
 	BaselineTimeMs    int64
 	TimeThresholdMs   int
 	Settings          swagger.Settings
+	// Deprecated is the operation's OpenAPI deprecated flag (EndpointConfig.Deprecated).
+	Deprecated bool
+	// SentHeaders and SentCookies are what the request carried besides SentPayload. Read-only:
+	// they belong to the caller.
+	SentHeaders map[string]string
+	SentCookies map[string]string
 
 	// Views derived from the fields above, computed on first use and shared by every analyzer
 	// of one Analyze call. An input belongs to one response and one goroutine at a time; use
