@@ -24,6 +24,13 @@ const (
 	SeverityIgnore  Severity = "ignore"
 )
 
+// SourceOOBCallback is the Source of a finding made by an Out-of-Band callback: it has no
+// response, and its Error holds the callback's evidence (token, protocol, source, ...).
+const SourceOOBCallback = "oob_callback"
+
+// IsOOBCallback reports whether f was made by an OOB callback rather than by a response.
+func (f *Finding) IsOOBCallback() bool { return f != nil && f.Source == SourceOOBCallback }
+
 // Finding is a classified fuzz result that is reportable.
 type Finding struct {
 	ID               string                 `json:"id"`

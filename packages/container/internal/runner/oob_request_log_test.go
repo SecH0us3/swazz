@@ -203,6 +203,7 @@ func TestFuzzing_OOBTokensGetTheirRequestDetails(t *testing.T) {
 					}},
 				}},
 				Settings: swagger.Settings{
+					OOBServerURL:           "https://oob.example",
 					IterationsPerProfile:   4,
 					Concurrency:            4,
 					TimeoutMs:              5000,

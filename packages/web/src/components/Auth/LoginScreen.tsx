@@ -11,6 +11,7 @@ import { AuthModal } from './AuthModal.js';
 import { Logo } from '../Common/Logo.js';
 import './LoginScreen.css';
 import { BLOG_URL, DOCS, REPO_URL } from '../../utils/docsLinks.js';
+import { startOAuth } from '../../utils/appRoute.js';
 
 const PROXY_URL = (import.meta.env.VITE_PROXY_URL || '').replace(/\/$/, '');
 
@@ -58,11 +59,11 @@ export function LoginScreen({ onLogin, onRegister, onGuest }: LoginScreenProps) 
     }, []);
 
     const handleGithubLogin = () => {
-        window.location.href = '/api/auth/login/github';
+        startOAuth('github');
     };
 
     const handleGitlabLogin = () => {
-        window.location.href = '/api/auth/login/gitlab';
+        startOAuth('gitlab');
     };
 
     // Initialize Turnstile script dynamically

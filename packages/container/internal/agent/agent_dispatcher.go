@@ -18,6 +18,7 @@ import (
 	"strings"
 	"swazz-engine/internal/config"
 	"swazz-engine/internal/logger"
+	"swazz-engine/internal/oob"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -406,6 +407,8 @@ func (d *AgentDispatcher) handleOOBTrigger(wsMsg WSMessageIn) {
 	var trigger struct {
 		RunID string `json:"runId"`
 		UUID  string `json:"uuid"`
+		// Source is who made the callback, as the coordinator saw it (absent from older ones).
+		Source *oob.Interaction `json:"source,omitempty"`
 	}
 	if len(wsMsg.Payload) > 0 {
 		if err := json.Unmarshal(wsMsg.Payload, &trigger); err != nil {
@@ -428,7 +431,12 @@ func (d *AgentDispatcher) handleOOBTrigger(wsMsg WSMessageIn) {
 	d.activeRunnersMu.Unlock()
 	if exists {
 		logInfo("Received OOB trigger for runID %s, UUID %s", trigger.RunID, trigger.UUID)
-		r.HandleOOBTrigger(trigger.UUID)
+		in := oob.Interaction{Protocol: oob.ProtocolHTTP}
+		if trigger.Source != nil {
+			in = *trigger.Source
+			in.At = time.Time{} // the runner's own clock: the coordinator sends no time
+		}
+		r.HandleOOBInteraction(trigger.UUID, in)
 	} else {
 		logWarn("OOB trigger received but active runner not found for runID %s", trigger.RunID)
 	}

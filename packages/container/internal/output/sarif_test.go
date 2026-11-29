@@ -573,9 +573,9 @@ func TestSARIF_WeakTokenTagsEveryCWE(t *testing.T) {
 	}
 	results := run["results"].([]map[string]any)
 	for i, cwe := range []string{"CWE-613", "CWE-331"} {
-		ids := results[i]["properties"].(map[string]any)["cweIds"].([]string)
+		ids := results[i]["properties"].(map[string]any)["cwe"].([]string)
 		if !reflect.DeepEqual(ids, []string{cwe}) {
-			t.Errorf("result %d cweIds = %v, want [%s]", i, ids, cwe)
+			t.Errorf("result %d cwe = %v, want [%s]", i, ids, cwe)
 		}
 	}
 }

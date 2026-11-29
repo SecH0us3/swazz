@@ -314,7 +314,7 @@ export function ConfigSidebar({
                             </button>
                             <button
                                 className="btn btn-ghost e2ee-sidebar-nudge-more"
-                                onClick={() => useAppStore.setState({ activeTab: 'project_settings' })}
+                                onClick={() => useAppStore.setState({ activeTab: 'project_settings', projectSettingsSection: 'keys' })}
                             >
                                 More key options →
                             </button>
@@ -326,7 +326,7 @@ export function ConfigSidebar({
             <div className="config-sidebar-footer">
                 <button
                     className="btn btn-secondary"
-                    onClick={() => useAppStore.setState({ activeTab: 'project_settings' })}
+                    onClick={() => useAppStore.setState({ activeTab: 'project_settings', projectSettingsSection: 'general' })}
                 >
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <circle cx="12" cy="12" r="3"></circle>

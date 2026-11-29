@@ -21,7 +21,9 @@ import { useFuzzSession } from './hooks/useFuzzSession.js';
 import { useRunHistory } from './hooks/useRunHistory.js';
 import { useTheme } from './hooks/useTheme.js';
 import { MainWorkspace } from './components/MainWorkspace.js';
-import { useAppStore } from './store/appStore.js';
+import { useAppStore, selectProjectPatch } from './store/appStore.js';
+import { useUrlRouting } from './hooks/useUrlRouting.js';
+import { forgetNavigation } from './utils/appRoute.js';
 import { useShallow } from 'zustand/react/shallow';
 import { HotkeysHelpModal } from './components/Shared/HotkeysHelpModal.js';
 import { useAuth } from './hooks/useAuth.js';
@@ -47,6 +49,12 @@ const PROXY_URL = (import.meta.env.VITE_PROXY_URL || '').replace(/\/$/, '');
 
 export default function App() {
     const { authEnabled, githubAuthEnabled, gitlabAuthEnabled, token, isGuest, isLoading, login, register, continueAsGuest, logout } = useAuth();
+    // An explicit sign-out (menu, deletion screen) also forgets this browser's last project and
+    // link; session expiry calls logout() alone and keeps the link for the same user.
+    const signOut = useCallback(() => {
+        forgetNavigation();
+        logout();
+    }, [logout]);
     const { theme, toggleTheme } = useTheme();
     const { toasts, showToast, dismissToast } = useToast();
     const { enabled: tipsEnabled, currentTip, dismissTip, setEnabled: setTipsEnabled, showOnEntry } = useTips();
@@ -134,7 +142,7 @@ export default function App() {
                 useAppStore.setState({ userProfile: null });
             });
         } else {
-            useAppStore.setState({ userProfile: null, activeProject: null, licenseStatus: null });
+            useAppStore.setState({ userProfile: null, activeProject: null, projects: [], projectsLoaded: false, licenseStatus: null });
         }
     }, [token]);
 
@@ -153,16 +161,7 @@ export default function App() {
                 useAppStore.setState({ projects: projs });
                 const acceptedProj = projs.find(p => p.id === detail.projectId);
                 if (acceptedProj) {
-                    useAppStore.setState({
-                        activeProject: acceptedProj,
-                        loadedRunId: null,
-                        liveRunId: null,
-                        historyStats: null,
-                        stats: null,
-                        liveCount: 0,
-                        selectedResult: null,
-                        heatmapFilter: null,
-                    });
+                    useAppStore.setState(selectProjectPatch(acceptedProj));
                 }
             });
         };
@@ -291,6 +290,13 @@ export default function App() {
         saveRun,
         getDb,
         showToast,
+    });
+
+    // The URL names the project, tab and settings section (utils/appRoute.ts); it is left alone
+    // while the sign-in screen shows, so a deep link opens once the user has signed in.
+    useUrlRouting({
+        enabled: !isLoading && Boolean(token || isGuest),
+        waitForProjects: authEnabled && Boolean(token),
     });
 
     useWebMcp({
@@ -914,7 +920,7 @@ export default function App() {
                     }));
                     showToast('Account deletion cancelled successfully', 'success');
                 }}
-                onLogout={logout}
+                onLogout={signOut}
             />
         );
     }
@@ -944,7 +950,7 @@ export default function App() {
                 authEnabled={authEnabled}
                 token={token}
                 isGuest={isGuest}
-                onLogout={logout}
+                onLogout={signOut}
                 onOpenRegisterModal={() => setIsRegisterModalOpen(true)}
                 baseUrl={displayUrl}
                 onChangeBaseUrl={(url) => {
@@ -1184,7 +1190,7 @@ export default function App() {
                 <TipsOffNotice
                     onOpenSettings={() => {
                         setTipsOffNotice(false);
-                        useAppStore.setState({ activeTab: 'settings' });
+                        useAppStore.setState({ activeTab: 'settings', userSettingsSection: 'account' });
                     }}
                 />
             )}

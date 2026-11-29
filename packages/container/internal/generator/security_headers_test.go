@@ -6,6 +6,7 @@
 package generator
 
 import (
+	"strings"
 	"testing"
 
 	"swazz-engine/internal/generator/payloads"
@@ -97,5 +98,40 @@ func TestMinIterationsNeeded_SecurityHeaders(t *testing.T) {
 
 	if itersAll <= itersHost {
 		t.Errorf("Expected all-enabled iterations (%d) to be larger than only-host iterations (%d)", itersAll, itersHost)
+	}
+}
+
+// Two categories that fuzz one header (X-Forwarded-For: IP spoofing and OOB) take turns: every
+// IP-spoofing value is sent, then the OOB URL, and the planned iterations cover both.
+func TestGenerateSecurityHeaders_SharedHeaderTakesTurns(t *testing.T) {
+	settings := swagger.Settings{
+		OOBServerURL:      "https://oob.example",
+		PayloadCategories: map[swagger.FuzzingProfile][]string{swagger.ProfileMalicious: {payloads.CatIPSpoofing, payloads.CatOOBInteraction}},
+	}
+	g := New(nil, swagger.ProfileMalicious, settings)
+	n := g.SecurityHeaderIterations()
+	if want := len(payloads.IPSpoofing) + 1; n != want {
+		t.Fatalf("SecurityHeaderIterations = %d, want %d (IP spoofing then OOB)", n, want)
+	}
+	seen := map[string]int{}
+	oobXFF := 0
+	for range n {
+		v := g.GenerateSecurityHeaders()["X-Forwarded-For"]
+		if strings.Contains(v, "/api/oob/") {
+			oobXFF++
+		} else {
+			seen[v]++
+		}
+	}
+	for _, ip := range payloads.IPSpoofing {
+		if seen[ip] != 1 {
+			t.Errorf("X-Forwarded-For %q sent %d times, want 1", ip, seen[ip])
+		}
+	}
+	if oobXFF != 1 {
+		t.Errorf("OOB X-Forwarded-For sent %d times, want 1", oobXFF)
+	}
+	if n != MinSecurityHeaderIterations(swagger.ProfileMalicious, settings) {
+		t.Errorf("the planner counts %d", MinSecurityHeaderIterations(swagger.ProfileMalicious, settings))
 	}
 }

@@ -35,3 +35,19 @@ export function useFeatureGate(feature: string): FeatureGate {
         lockMessage: `${label} requires a paid plan`,
     };
 }
+
+/**
+ * Whether a locked gate stays locked, so a view behind it can be closed for good (and its URL
+ * rewritten): the license has loaded, the feature is coming soon, or there is no session (no
+ * license will load). While a session's license is still loading, every paid gate reads locked;
+ * callers render the fallback meanwhile but keep the link.
+ */
+export function isGateLockFinal(gate: FeatureGate, licenseLoaded: boolean): boolean {
+    if (gate.unlocked) return false;
+    if (licenseLoaded || gate.gateType === 'coming_soon') return true;
+    try {
+        return !localStorage.getItem('swazz_token');
+    } catch {
+        return true;
+    }
+}

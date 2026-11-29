@@ -22,13 +22,14 @@ import { AuditTrailTab } from './ProjectSettings/AuditTrailTab.js';
 import { WebhooksTab } from './ProjectSettings/WebhooksTab.js';
 import { AuthSequenceTab } from './ProjectSettings/AuthSequenceTab.js';
 import { WafAnalysisTab } from './ProjectSettings/WafAnalysisTab.js';
-import { useFeatureGate } from '../hooks/useFeatureGate.js';
+import { useFeatureGate, isGateLockFinal, type FeatureGate } from '../hooks/useFeatureGate.js';
 import { useToast } from '../hooks/useToast.js';
 import { FEATURE_ENTERPRISE, FEATURE_AI_REMEDIATION_PRO, FEATURE_SCHEDULED_RUNS, FEATURE_DOMAIN_RECON } from '@swazz/shared';
 import { DocsLink, SettingsResourceLinks } from './Shared/DocsLink.js';
 import { DOCS } from '../utils/docsLinks.js';
+import { replaceNavigation, type ProjectSettingsSection } from '../utils/appRoute.js';
 
-type ProjectSettingsSubTab = 'general' | 'members' | 'api_specs' | 'performance' | 'anomalies' | 'runners' | 'wordlists' | 'dictionaries' | 'chaining' | 'ai_remediation' | 'keys' | 'raw_config' | 'schedule' | 'audit_trail' | 'webhooks' | 'auth_sequence' | 'waf_analysis';
+type ProjectSettingsSubTab = ProjectSettingsSection;
 
 // The documentation page that explains each settings section.
 export const PROJECT_SETTINGS_DOCS: Record<ProjectSettingsSubTab, { label: string; href: string }> = {
@@ -62,13 +63,34 @@ interface Runner {
 }
 
 export function ProjectSettings() {
-    const [activeSubTab, setActiveSubTab] = useState<ProjectSettingsSubTab>('general');
     const { showToast } = useToast();
 
     const gateMembers = useFeatureGate(FEATURE_ENTERPRISE);
     const gateAIRemediation = useFeatureGate(FEATURE_AI_REMEDIATION_PRO);
     const gateScheduledRuns = useFeatureGate(FEATURE_SCHEDULED_RUNS);
     const gateRecon = useFeatureGate(FEATURE_DOMAIN_RECON);
+
+    // The section lives in the store so the URL can name it (see utils/appRoute.ts).
+    const requestedSubTab = useAppStore(state => state.projectSettingsSection);
+    const licenseStatus = useAppStore(state => state.licenseStatus);
+    const setActiveSubTab = (section: ProjectSettingsSubTab) => useAppStore.setState({ projectSettingsSection: section });
+
+    // A gated section opens only when its button would open it, a link included: until then the
+    // General section shows, as it does after clicking a locked tab.
+    const sectionGates: Partial<Record<ProjectSettingsSubTab, FeatureGate>> = {
+        members: gateMembers,
+        ai_remediation: gateAIRemediation,
+        schedule: gateScheduledRuns,
+        webhooks: gateScheduledRuns,
+    };
+    const sectionGate = sectionGates[requestedSubTab];
+    const activeSubTab: ProjectSettingsSubTab = sectionGate && !sectionGate.unlocked ? 'general' : requestedSubTab;
+    // Rewrite the link only once the lock is final (see isGateLockFinal).
+    const sectionLockFinal = !!sectionGate && isGateLockFinal(sectionGate, licenseStatus !== null);
+    useEffect(() => {
+        if (!sectionLockFinal) return;
+        replaceNavigation(() => useAppStore.setState({ projectSettingsSection: 'general' }));
+    }, [sectionLockFinal]);
 
     // Runners state (kept in parent for count badge in tab navigation)
     const [runners, setRunners] = useState<Runner[]>([]);

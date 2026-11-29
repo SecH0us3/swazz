@@ -13,7 +13,7 @@ import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { Env } from '../../src/env';
 import { ScansRepository, sanitizeOobPending } from '../../src/repositories/scans';
 import { CleanupRepository } from '../../src/repositories/cleanup';
-import { OobHandler, LATE_OOB_RETRY_DELAYS_MS } from '../../src/coordinator/handlers/oob';
+import { OobHandler, LATE_OOB_RETRY_DELAYS_MS, oobCallbackSource, MAX_OOB_SOURCE_FIELD } from '../../src/coordinator/handlers/oob';
 import { applyMigrations } from '../utils/migrations';
 
 const env = rawEnv as unknown as Env;
@@ -121,7 +121,7 @@ describe('late OOB callbacks', () => {
     LATE_OOB_RETRY_DELAYS_MS.splice(0, LATE_OOB_RETRY_DELAYS_MS.length);
     await callback(scan, 'tok-live', { jobs: new Map([[scan, { send: (m: string) => sent.push(m) }]]), handingOver: true });
     expect(sent).toHaveLength(1);
-    expect(JSON.parse(sent[0]!)).toEqual({ type: 'oob_trigger', payload: { runId: scan, uuid: 'tok-live' } });
+    expect(JSON.parse(sent[0]!)).toMatchObject({ type: 'oob_trigger', payload: { runId: scan, uuid: 'tok-live', source: { protocol: 'http' } } });
     // The run handed the token over already (it is ending), so the runner no longer knows it: D1
     // reports it.
     expect(await oobFindings(scan)).toHaveLength(1);
@@ -199,5 +199,20 @@ describe('late OOB callbacks', () => {
     expect(clean[0]!.endpoint).toHaveLength(256);
     expect(clean[0]!.payload).toBe('');
     expect(sanitizeOobPending({ tokens: 'nope' })).toEqual([]);
+  });
+
+  it('tells the runner who made the callback, cut and without control characters', () => {
+    const src = oobCallbackSource(new Request('https://edge.test/api/oob/r/t', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '203.0.113.7', 'User-Agent': 'curl/8.0\u0007' + 'x'.repeat(400) },
+    }));
+    expect(src.protocol).toBe('http');
+    expect(src.method).toBe('POST');
+    expect(src.remoteAddr).toBe('203.0.113.7');
+    expect(src.userAgent!.startsWith('curl/8.0x')).toBe(true);
+    expect(src.userAgent!.length).toBe(MAX_OOB_SOURCE_FIELD);
+    // A spoofed X-Forwarded-For is not taken for the source.
+    const spoofed = oobCallbackSource(new Request('https://edge.test/', { headers: { 'X-Forwarded-For': '10.0.0.1' } }));
+    expect(spoofed.remoteAddr).toBeUndefined();
   });
 });

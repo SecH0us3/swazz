@@ -6,6 +6,7 @@
 package classifier
 
 import (
+	"slices"
 	"strings"
 
 	"swazz-engine/internal/swagger"
@@ -30,7 +31,8 @@ func OWASPCategories(ruleID string) []string {
 	case "swazz/no-rate-limit", "swazz/rate-limit-active", "swazz/response-size-anomaly", "swazz/unvalidated-file-upload":
 		return []string{"A06:2025 Insecure Design"}
 	case "swazz/oob-interaction":
-		return []string{"A08:2025 Software or Data Integrity Failures"}
+		// OWASP Top 10 2025 folds SSRF into Broken Access Control.
+		return []string{"A01:2025 Broken Access Control"}
 	case "swazz/cors-misconfig", "swazz/csp-missing", "swazz/csp-unsafe-directive",
 		"swazz/hsts-missing", "swazz/hsts-insecure",
 		"swazz/x-frame-options-missing", "swazz/x-frame-options-insecure",
@@ -78,8 +80,15 @@ func mergeTaxonomy(primary, fallback []string) []string {
 	return out
 }
 
+// findingOwnsTaxonomy lists the rules whose findings carry their own, complete taxonomy.
+var findingOwnsTaxonomy = map[string]bool{swagger.OOBInteractionRuleID: true}
+
 // ResolveTaxonomy returns the OWASP Web (2025), OWASP API (2023) and CWE
 // identifiers to attach to an analyzer finding.
+//
+// A rule in findingOwnsTaxonomy is the exception: its finding's taxonomy follows its payload, not
+// the rule, and is complete when the finding sets a CWE. Merging the rule's would add, say, SSRF
+// (CWE-918, API7) to a blind command injection confirmed by the same OOB callback.
 //
 // These are multi-valued classification lists, so the analyzer's own mapping and
 // the rule-ID tables are merged rather than one replacing the other:
@@ -93,6 +102,9 @@ func mergeTaxonomy(primary, fallback []string) []string {
 //     the API10 card for sql-error-leak, reflected-xss, cmdi-leak, ssti-leak and
 //     xxe-leak.
 func ResolveTaxonomy(f *swagger.AnalysisFinding, method, endpoint string) (owaspWeb, owaspAPI, cweIDs []string) {
+	if findingOwnsTaxonomy[f.RuleID] && len(f.CWEIDs) > 0 {
+		return slices.Clone(f.OWASPCategory), slices.Clone(f.OWASPAPICategory), slices.Clone(f.CWEIDs)
+	}
 	owaspWeb = mergeTaxonomy(f.OWASPCategory, OWASPCategories(f.RuleID))
 	owaspAPI = mergeTaxonomy(f.OWASPAPICategory, OWASPAPICategories(f.RuleID, method, endpoint, f.Evidence))
 	cweIDs = mergeTaxonomy(f.CWEIDs, CWEIdentifiers(f.RuleID, method, endpoint, f.Evidence))

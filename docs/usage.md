@@ -23,6 +23,24 @@ The Web UI is the easiest way to manage your fuzzer, inspect requests, and visua
    - **Configuration Management**: Configure target hosts, auth tokens, and fuzzing parameters directly in the browser. Fuzzing & Rate Limit settings are logically organized into horizontal sub-tabs (**Concurrency & Rate Limits**, **Fuzzing & Intensity**, **Timeout & Duration**, and **WAF Evasion & AI**).
    - **WAF Check Tab**: An on-demand perimeter firewall analysis tool accessible from the main results bar (alongside Endpoint Heatmap, Request Logs, Grouped Errors, and OWASP Top 10). Features an editable target URL field (local to the check, does not alter project configuration), invokes domain-level fingerprinting powered by `waf.secmy.app`, probes sensitive files (`.env`, `.git/config`, `wp-config.php`, etc.) for perimeter leaks, and synthesizes ready-to-deploy virtual patch rules across 9 vendor dialects (Cloudflare, AWS, GCP, Azure, ModSecurity, nginx, HAProxy, Caddy, K8s). Free for all users and not license-gated.
    - **Scan History & Filtering**: Browse, compare, import, and export past fuzzing runs on the **History** tab. Filter scans by **Target Base URL** (debounced, case-insensitive substring search with clear control) and **Scan Date** (custom `From`/`To` date range or quick presets: **Today**, **Last 7 days**, **Last 30 days**), with URL query parameter synchronization (`history_url`, `history_from`, `history_to`) and one-click filter reset. For authenticated projects, active filters also query `GET /api/scans` server-side (`from`, `to`, `target_url` with cursor pagination) so historical scans beyond the local browser cache remain searchable.
+   - **Analytics Tab**: A project-wide overview. Four KPI tiles show **Total Scans** (completed / failed), **Total Findings** (errors / warnings), **Avg Scan Time** and **Runner Utilization** (busy / connected). Below them, **Scans & Findings** plots scans (left axis) and findings (right axis) over the period chosen with **24h / 30d / 12w / 12m**; hover or tap a point for the bucket's scan count, succeeded/failed split and findings. **Severity Breakdown** splits all findings into Error / Warning / Note with counts and percentages, **Top Vulnerability Categories** lists the five most frequent rules (bar color is the highest severity seen for that rule), and **Active Runner Status** lists connected runners as Shared / Private and Fuzzing / Idle. The period selector only changes the trend chart; the tiles, severity split and categories cover the project's whole history. The layout follows the light and dark themes and reflows down to phone width.
+
+### Dashboard URLs & deep links {#dashboard-urls}
+
+The address bar names the project, the tab and the settings section you are on, so a reload keeps your place and a copied link opens the same view for anyone with access to that project:
+
+| URL | Opens |
+| --- | --- |
+| `/projects/<project-id>/<tab>` | A tab of a project: `heatmap`, `logs`, `findings`, `owasp`, `waf`, `runner`, `history`, `analytics`, `compare` |
+| `/projects/<project-id>/settings/<section>` | A **Project Settings** section: `general`, `members`, `api-specs`, `performance`, `anomalies`, `wordlists`, `dictionaries`, `auth-sequence`, `chaining`, `runners`, `ai-remediation`, `keys`, `raw-config`, `schedule`, `audit-trail`, `waf-analysis`, `webhooks` |
+| `/settings/<section>` | Your account **Settings**: `account`, `security`, `license`, `traffic-capture`, `mcp`, `admin`, `danger` |
+| `/about` | About Swazz |
+| `/<tab>`, `/project-settings/<section>` | The same views where there are no projects (authentication off, guest sessions) |
+
+- **Back and Forward** move between the projects, tabs and sections you opened, as in any website. Filters and other in-page state do not add history entries; the **Scan History** filters are kept in the query string of the History tab (see above).
+- **Links that do not fit** open the nearest view the dashboard can show, and the address bar is corrected in place: an unknown tab or section opens the default one (Heatmap, General, Account); a project that was deleted or that you no longer have access to opens your last-used (or first) project, with a notice; **Compare** opens **Scan History** when no two scans are picked (the scans to compare are not part of the URL); a section behind a paid or coming-soon feature you have not unlocked opens **General** — a link never opens what the locked tab would not. `/` opens the last project you used in this browser; signing out from the menu forgets it (a session that expires keeps your link, so you return to it after signing in again).
+- **Signing in**: a link opened while signed out shows the sign-in screen and opens the linked view once you sign in, also through GitHub or GitLab.
+- **Self-hosting**: these are client-side routes, so the web server must answer any unknown path with `index.html` — see [Deployment → Frontend](./deployment.md#frontend-spa-routing).
 
 ### When a scan fails or warns
 
@@ -95,6 +113,7 @@ Common `start` flags:
 - **`--no-auto-chain`**: Disable automatic request chaining DAG and live ID pooling (overrides `settings.enable_auto_chaining`).
 - **`--enable-eicar`**: Enable the opt-in EICAR antivirus test probe during file upload fuzzing (overrides `settings.enable_eicar_probe`; triggers standard AV/EDR alerts on scanned targets).
 - **`--allow-private-ips`** / **`--trusted-proxy <ip:port>`**: Override private IP restrictions or trust a local intercepting proxy.
+- **`--oob-listen <host:port>`** / **`--oob-public-url <url>`** / **`--oob-wait <duration>`**: Start the scan's own out-of-band callback listener so blind SSRF is confirmed by the target's callback; see [Blind SSRF & Out-of-Band Detection](#oob-detection). **`--oob-dns-domain <zone>`** (with **`--oob-dns-listen`**, default `:53`, or port 53 of the `--oob-listen` host when that is a loopback address, and **`--oob-dns-ip`**) adds a DNS listener for a zone you delegate to the host.
 - **`--disable-telemetry`**: Disable anonymous global scan count telemetry.
 - **`--waf-patch <vendor>`** / **`--waf-patch-output <path>`**: Synthesize virtual patch rules for `cloudflare`, `aws`, `gcp`, `azure`, `modsecurity`, `nginx`, `haproxy`, `caddy`, `k8s`, or `all`.
 
@@ -180,11 +199,11 @@ Unknown keys are ignored, so a misspelled key silently falls back to its default
   - **`enable_eicar_probe`**: (Boolean) Opt-in toggle for the 68-byte EICAR antivirus test probe (`swazz-eicar.txt`). Default is `false` because it triggers AV/EDR alerts on scanned targets.
   - **`weak_token_max_lifetime_hours`**: (Integer) Longest lifetime (`exp - iat`) a JWT access token may have before `swazz/weak-token` reports it. Unset or `0` means the default, `24`; a negative value turns the lifetime check off. Refresh tokens are never held to it (see [Weak Tokens & Deprecated Operations](#weak-token)).
   - **`response_size_anomaly_multiplier`**: (Float) The ratio multiplier above baseline response size required to trigger a `swazz/response-size-anomaly` warning (e.g., `5.0` for 5x larger than baseline). Default is `5.0`.
-  - **`iterations_per_profile`**: (Integer) Number of fuzzing iterations to run per profile.
+  - **`iterations_per_profile`**: (Integer) Number of fuzzing iterations to run per profile. It is a floor: the `MALICIOUS` profile always runs as many iterations as its enabled payload categories need for every payload to reach a parameter once, followed by the security-header iterations (`Referer`, `X-Forwarded-For`, `Origin`, `Host`, …). With the default categories that is **145 iterations per endpoint with parameters when an OOB server is set** (137 body + 8 security-header) and **140 without one** (132 + 8), up from 93 before the security-header iterations were counted (they never ran then). With active parameter fuzzing the body iterations are repeated for each parameter. An endpoint with **no parameters** runs only its **8 security-header iterations** (it used to send the same empty request 93 times, then 137, before them).
   - **`timeout_ms`**: (Integer) Request timeout limit in milliseconds.
   - **`bola_similarity_threshold`**: (Float) Threshold ratio for BOLA detection. Default is `0.85`.
   - **`time_anomaly_threshold_ms`**: (Integer) Threshold in milliseconds for detecting response time anomalies. Default is `4000`.
-  - **`oob_server_url`**: (String) Out-of-band interaction server URL for detecting SSRF / out-of-band vulnerability trigger interactions. Default is `""`. When callbacks go to the coordinator (the default for dashboard scans), one that arrives after the scan has ended is still added to that scan's findings as `swazz/oob-interaction`, for up to 7 days; the 2,000 most recent unanswered tokens of a scan are kept. Reports, exports and webhooks produced when the scan ended do not include it.
+  - **`oob_server_url`**: (String) Where out-of-band (OOB) payloads call back, for confirming blind SSRF, blind XXE, blind command injection and blind XSS. Default is `""`: with no server, no OOB payload is sent at all and the scan log says OOB detection is **off**, so a clean scan is not read as "no blind SSRF". Dashboard scans call back to the coordinator automatically; a CLI scan uses `--oob-listen` (which sets this). A server whose callbacks the scan does not receive (an interactsh or Burp Collaborator URL, say) still gets the payloads, and the log warns that swazz cannot confirm them. When callbacks go to the coordinator, one that arrives after the scan has ended is still added to that scan's findings as `swazz/oob-interaction`, for up to 7 days; the 2,000 most recent unanswered tokens of a scan are kept. Reports, exports and webhooks produced when the scan ended do not include it. See [Blind SSRF & Out-of-Band Detection](#oob-detection).
   - **`waf_check_enabled`**: (Boolean) If `true`, runs pre-scan domain WAF fingerprinting via `waf.secmy.app` before initiating fuzzing. The detected WAF type, confidence score, and bypass techniques are saved in the scan record and displayed in report summaries. Default is `true` (opt-out).
   - **`waf_check_endpoint`**: (String) Custom endpoint URL for the WAF analysis service. Defaults to `https://waf.secmy.app`.
   - **`debug`**: (Boolean) Enables debug logging output. Default is `false`.
@@ -438,6 +457,61 @@ sequenceDiagram
   - **Uploaded File Probe Card**: Displays field name, filename, declared MIME type, byte size, and `probeKind` for multipart and raw binary upload requests.
   - **Second-Order Follow-Up Badge**: Finding banners surface structured `followUpUrl` and `followUpStatus` (with `Evidence` fallback for older scans).
   - **Self-Contained Upload & 2-Step PoC**: **Live Replay & PoC Export** synthesizes exact reproducible probe bytes by `probeKind` (or `@filename` placeholders for custom corpus files) for `curl -F` / `--data-binary`, Python `files=`, TypeScript `FormData`, and Go `multipart.NewWriter`, appending Step 2 (`GET <followUpUrl>`) automatically when present.
+
+## Blind SSRF & Out-of-Band (OOB) Detection 🛰️ {#oob-detection}
+
+In-band analyzers (`swazz/ssrf-cloud-metadata`) only see an SSRF whose response comes back. A blind one (a webhook fetched by a queue worker, a link preview, an XML parser resolving an external entity) leaves nothing in the response. Swazz finds those out of band: the `malicious_oob_interaction` payload category puts a unique callback URL in parameters, headers (`Referer`, `X-Forwarded-For`, `Contact`, `X-Wap-Profile`), an external-entity XML document and an SVG upload, and reports `swazz/oob-interaction` only when the target actually calls that URL back.
+
+```mermaid
+sequenceDiagram
+    participant S as swazz (runner)
+    participant T as Target API
+    participant L as OOB listener (coordinator or --oob-listen)
+    S->>S: new random token per value (UUIDv4, 122 bits), remembered with endpoint + parameter
+    S->>T: GET /fetch?url=http://oob.example/api/oob/RUN/TOKEN
+    T-->>S: 202 Accepted (nothing reflected)
+    T->>L: GET /api/oob/RUN/TOKEN (later, from a worker)
+    L-->>T: 200 "ok" (same answer for any token)
+    L->>S: token + source IP, method, User-Agent
+    S->>S: token known and unanswered? -> finding for GET /fetch (field url)
+```
+
+- **Correlation**: every payload value gets its own token, registered with the endpoint, the parameter (`field url`, `header Referer`, `upload file (swazz-oob.svg)`) and the time it was sent. The finding names them and shows the callback's source address, method, User-Agent and delay; its evidence (`token=… | protocol=… | param=… | source=…`) is in every report format (JSON, SARIF, HTML, JUnit, Markdown). Each token is reported once; a callback for a token the run did not send, for another run, or one already reported, is ignored.
+- **DNS, then HTTP**: a target usually resolves the callback host and then connects. A DNS lookup is held for up to 3 seconds (never longer than the OOB wait) for an HTTP request with the same token: then one finding shows both (`protocol=dns+http`, the HTTP source and the resolver), at `error` level. A lookup with no request after it is reported alone, as a `warning`: the name was resolved (usually by the target's resolver), which does not show that a connection followed.
+- **What it shows**: the payload decides the CWE. A bare URL is SSRF (`CWE-918`, `API7:2023`), `curl`/`wget` is blind command injection (`CWE-78`), `<script src>` is blind XSS (`CWE-79`), the external-entity document is blind XXE (`CWE-611`). A DNS-only callback (a `warning`) means the name was resolved (usually by the target's resolver), not that it connected.
+- **Waiting**: after its last request the scan waits for late callbacks: 5 seconds for dashboard scans (later ones are still reported by the coordinator, see `oob_server_url`), and `--oob-wait` (default `10s`, at most `1h`) for the CLI listener. A callback after that is not reported in CLI mode.
+- **Off unless something listens**: without an OOB server no OOB payload is sent, and the scan log, start and end, says OOB detection is off. With a server the scan does not receive, the log says its callbacks cannot be confirmed.
+- **Redirects**: swazz never follows a target's redirect to one of its own callback URLs (an open redirect would otherwise be reported as SSRF from the scanner's own request): not to the OOB server's host and port, whatever the path, case, trailing dot or default port spelling, not into the DNS zone, and not to any URL carrying a token the run is waiting on, dashed or not, in either case.
+
+### Dashboard scans
+
+Callbacks go to the coordinator's `/api/oob/<runId>/<token>` route, which forwards them to the runner (with the caller's IP and User-Agent) and records late ones. Nothing to configure, as long as the target can reach the coordinator's public URL.
+
+### CLI scans: the self-hosted listener {#oob-listener}
+
+```bash
+# Target and scanner on one network (CI service containers, a staging VPC):
+swazz-engine start --config swazz.config.json \
+  --oob-listen 0.0.0.0:8099 --oob-public-url http://scanner.internal:8099 --oob-wait 30s
+
+# Plus DNS, for a zone delegated to this host (oob.example.com NS -> this host):
+sudo swazz-engine start --config swazz.config.json \
+  --oob-listen 0.0.0.0:8099 --oob-public-url http://203.0.113.5:8099 \
+  --oob-dns-domain oob.example.com --oob-dns-listen :53
+```
+
+- `--oob-public-url` is the URL the **target** reaches the listener at; it is required when `--oob-listen` binds every address. Swazz refuses to start with a URL it cannot use (no host, credentials, a query) or a listener on port `0` (payloads name the port before the listener binds, so a random one would never be called), rather than scan with a listener nothing can reach, and warns when the callback host is a local, private or reserved address but the target is not.
+- For an `https` public URL, put a TLS-terminating proxy in front of the listener. With `--oob-dns-domain` the callback host is `<token>.<zone>`, so the proxy needs a **wildcard certificate** for `*.<zone>`; without one, a target that checks certificates fails the handshake and only the DNS lookup is seen.
+- With `--oob-dns-domain`, callback hosts become `<token>.<zone>` (the listener's port and path are kept), so a target that only resolves the name is seen too. Create an `NS` record for the zone pointing at this host; the DNS listener answers `A`/`AAAA` for token names with `--oob-dns-ip` (default: the `--oob-public-url` host when it is an IP) and `TTL 0`, and `NXDOMAIN` (no records) for other names in the zone. The zone can be at most 220 characters, so that `<32 hex digits>.<zone>` fits a DNS name. The DNS listener binds `--oob-dns-listen` (default `:53`; port 53 of the `--oob-listen` host when that is a loopback address). Port 53 needs root or `CAP_NET_BIND_SERVICE`.
+- **In CI without a public address**, the listener works whenever the target can reach the runner (a service container, `docker compose`, a cluster-internal service). A target on the internet cannot call back to a runner behind NAT: the scan then shows OOB detection on but can only miss blind SSRF; expose the port (or put a reverse proxy or tunnel in front, e.g. for `https`) and pass its URL as `--oob-public-url`.
+- An external OOB service (interactsh, Burp Collaborator) can be set as `settings.oob_server_url`; swazz sends the payloads but cannot see their callbacks, so check that service yourself.
+
+### Limits and non-goals
+
+- The listener does not tell the target apart from anything else that acted on the payload: a proxy, a WAF, a link scanner or a log pipeline that fetches URLs also calls back. Check the source address and User-Agent in the finding.
+- It does not serve TLS: use a TLS-terminating proxy in front of it for an `https` callback URL. DNS is UDP only (no TCP, EDNS or DNSSEC).
+- A scan keeps at most 50,000 unanswered tokens; the oldest are dropped past that. The listeners accept at most 50 HTTP callbacks and 100 DNS queries per second (bursts of 200), and the HTTP listener at most 256 open connections (a connection must send its request within 3 seconds and is closed 5 seconds after it); more are dropped, a connection over the cap closed at once. Drops are counted: the log warns at the first one, and the end-of-scan summary says `N callbacks dropped at the OOB listeners' rate limit or connection cap; OOB results may be incomplete`.
+- See the [threat model](./security_review.md#oob-listener) for what the listener exposes.
 
 ## SSRF Protection & Private IP Filtering 🛡️
 

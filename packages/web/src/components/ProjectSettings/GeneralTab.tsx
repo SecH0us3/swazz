@@ -4,7 +4,8 @@
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
 import React, { useState, useEffect } from 'react';
-import { useAppStore } from '../../store/appStore.js';
+import { useAppStore, selectProjectPatch } from '../../store/appStore.js';
+import { replaceNavigation } from '../../utils/appRoute.js';
 import { useConfig } from '../../hooks/useConfig.js';
 import { useToast } from '../../hooks/useToast.js';
 import { sanitizeTargetUrl } from '../../utils/url.js';
@@ -121,17 +122,14 @@ export function GeneralTab() {
 
             if (!res.ok) throw new Error('Deletion request failed');
 
-            // Find next project to switch to
+            // Switch to the next project. The deleted project's URL is gone: replace its history
+            // entry instead of pushing, so Back does not return to it.
             const remaining = projects.filter(p => p.id !== activeProject.id);
-            useAppStore.setState({
+            replaceNavigation(() => useAppStore.setState({
+                ...selectProjectPatch(remaining[0] ?? null),
                 projects: remaining,
-                activeProject: remaining.length > 0 ? remaining[0] : null,
                 activeTab: 'heatmap',
-                loadedRunId: null,
-                liveRunId: null,
-                stats: null,
-                historyStats: null,
-            });
+            }));
 
             showToast('Project deleted successfully.', 'success');
         } catch (err: any) {

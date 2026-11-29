@@ -8,6 +8,7 @@ import { useAppStore } from '../../store/appStore.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useTips } from '../../hooks/useTips.js';
 import { useToast } from '../../hooks/useToast.js';
+import { startOAuth } from '../../utils/appRoute.js';
 
 const PROXY_URL = (import.meta.env.VITE_PROXY_URL || '').replace(/\/$/, '');
 
@@ -105,7 +106,7 @@ export function AccountTab() {
                                 type="button" 
                                 className="btn btn-secondary btn-sm"
                                 onClick={() => {
-                                    window.location.href = '/api/auth/login/github';
+                                    startOAuth('github');
                                 }}
                             >
                                 <svg className="github-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -128,7 +129,7 @@ export function AccountTab() {
                                 type="button" 
                                 className="btn btn-secondary btn-sm"
                                 onClick={() => {
-                                    window.location.href = '/api/auth/login/gitlab';
+                                    startOAuth('gitlab');
                                 }}
                             >
                                 <svg className="gitlab-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">

@@ -261,13 +261,15 @@ export function useFuzzSession({
 
             await saveRun(runRec);
 
+            // A background reconnect (on load or project switch) must not move the user: the tab or
+            // settings section they opened, from a link included, stays. The live scan shows in
+            // the header and on the Heatmap/Logs tabs whenever they go there.
             useAppStore.setState({
                 liveRunId: runId,
                 liveCount: 0,
                 heatmapFilter: null,
                 selectedResult: null,
                 loadedRunId: null,
-                activeTab: 'heatmap',
                 stats: null,
                 isPaused: status === 'paused',
             });

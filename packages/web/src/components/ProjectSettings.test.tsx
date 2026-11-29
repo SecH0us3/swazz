@@ -3,7 +3,7 @@
 // Swazz is licensed under the Business Source License 1.1 (BSL 1.1)
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { ProjectSettings, PROJECT_SETTINGS_DOCS } from './ProjectSettings.js';
@@ -24,8 +24,12 @@ describe('ProjectSettings Component — Runners Tab', () => {
                 publicKey: '9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a'
             },
             activeProject: { id: 'test-project-1', name: 'Test Proj', description: 'desc' },
-            projects: [{ id: 'test-project-1', name: 'Test Proj', description: 'desc' }]
+            projects: [{ id: 'test-project-1', name: 'Test Proj', description: 'desc' }],
+            // the open section lives in the store (and the URL) and would carry over between tests
+            projectSettingsSection: 'general',
+            licenseStatus: null,
         });
+        localStorage.clear();
 
         // Mock window.fetch for runners list
         vi.spyOn(window, 'fetch').mockImplementation((url) => {
@@ -223,5 +227,56 @@ describe('ProjectSettings Component — Runners Tab', () => {
         expect(within(resources).getByRole('link', { name: /Documentation/i })).toHaveAttribute('href', 'https://sech0us3.github.io/swazz/');
         expect(within(resources).getByRole('link', { name: /GitHub/i })).toHaveAttribute('href', 'https://github.com/SecH0us3/swazz');
         expect(within(resources).getByRole('link', { name: /Blog/i })).toHaveAttribute('href', 'https://yoursec.substack.com/t/swazz');
+    });
+});
+
+describe('ProjectSettings — section from the URL', () => {
+    const activeLicense = (features: string[]) => ({
+        status: 'active' as const,
+        license: { company: 'Acme', expires_at: new Date(Date.now() + 86400000).toISOString(), features },
+    });
+
+    beforeEach(() => {
+        useAppStore.setState({
+            activeProject: { id: 'test-project-1', name: 'Test Proj', description: 'desc' },
+            projects: [{ id: 'test-project-1', name: 'Test Proj', description: 'desc' }],
+            projectSettingsSection: 'general',
+            licenseStatus: null,
+        });
+        localStorage.clear();
+        vi.spyOn(window, 'fetch').mockImplementation(() => Promise.resolve({ ok: true, json: () => Promise.resolve({}) } as Response));
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('opens the section the store names and writes clicks back to it', () => {
+        useAppStore.setState({ projectSettingsSection: 'chaining' });
+        render(<ProjectSettings />);
+        expect(screen.getByRole('button', { name: /Request Chaining/i })).toHaveClass('active');
+
+        fireEvent.click(screen.getByRole('button', { name: /Encryption Keys|Keys/i }));
+        expect(useAppStore.getState().projectSettingsSection).toBe('keys');
+    });
+
+    it('shows General instead of a locked section and rewrites the link once the license is known', async () => {
+        localStorage.setItem('swazz_token', 'tok');
+        useAppStore.setState({ projectSettingsSection: 'schedule' });
+        render(<ProjectSettings />);
+        expect(screen.getByRole('button', { name: /^General/i })).toHaveClass('active');
+        // license not loaded yet: the link is kept, the gated section still does not open
+        expect(useAppStore.getState().projectSettingsSection).toBe('schedule');
+
+        act(() => useAppStore.setState({ licenseStatus: { status: 'community', license: null } }));
+        await waitFor(() => expect(useAppStore.getState().projectSettingsSection).toBe('general'));
+    });
+
+    it('opens a gated section from a link when the license unlocks it', () => {
+        localStorage.setItem('swazz_token', 'tok');
+        useAppStore.setState({ projectSettingsSection: 'schedule', licenseStatus: activeLicense(['*']) });
+        render(<ProjectSettings />);
+        expect(screen.getByRole('button', { name: /Scan Scheduler/i })).toHaveClass('active');
+        expect(useAppStore.getState().projectSettingsSection).toBe('schedule');
     });
 });
