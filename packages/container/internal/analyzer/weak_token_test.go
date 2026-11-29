@@ -477,8 +477,7 @@ func TestWeakTokenAnalyzer_TokenRedactions(t *testing.T) {
 		// Reported or not, every weak value is handed back for masking, the Bearer scheme
 		// stripped; a strong token is not.
 		assert.ElementsMatch(t, []string{"1042", noExp, "7391"}, in.TokenRedactions(), "round %d", i)
-		ReleaseInput(in)
-		assert.Empty(t, in.TokenRedactions(), "a released input forgets them")
+		ReleaseInput(in) // a released input belongs to the pool: never read it again
 	}
 }
 
