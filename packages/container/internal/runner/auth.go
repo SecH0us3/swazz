@@ -223,7 +223,7 @@ func (r *Runner) executeAuthSequence(ctx context.Context, sequence []swagger.Aut
 		}
 
 		r.logDebug("[Auth] Step %d: %s %s -> %d", i+1, step.Method, fullURL, resp.StatusCode)
-		origin := credentialOrigin{method: strings.ToUpper(step.Method), path: req.URL.Path, status: resp.StatusCode}
+		origin := credentialOrigin{method: strings.ToUpper(req.Method), path: req.URL.Path, status: resp.StatusCode}
 		record := func(key string) {
 			if issued != nil {
 				issued[key] = origin
@@ -303,7 +303,7 @@ func (r *Runner) executeAuthSequence(ctx context.Context, sequence []swagger.Aut
 			for hName, hValExpr := range step.SetHeaders {
 				headers[hName] = r.subVarsLocked(hValExpr)
 				record(credentialKey("header", hName))
-				r.logDebug("[Auth] Set Header %s = %q", hName, headers[hName])
+				r.logDebug("[Auth] Set Header %s = %q", hName, maskSensitiveString(headers[hName]))
 			}
 			r.configMu.RUnlock()
 		}

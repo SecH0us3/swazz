@@ -687,6 +687,7 @@ func (r *Runner) sendRequest(
 				SentCookies:     cookies,
 			})
 			result.AnalyzerFindings = r.analyzer.Analyze(input)
+			redactWeakTokens(result, input.TokenRedactions())
 			analyzer.ReleaseInput(input)
 			if fileUploadSent && profile == swagger.ProfileMalicious && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				r.maybeVerifyUploadedFile(ctx, clientToUse, baseURL, req.URL, originalPath, method, mergedHeaders, cookies, payload, profile, resp.Header, respBody, result)

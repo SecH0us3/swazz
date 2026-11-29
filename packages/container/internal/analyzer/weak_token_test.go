@@ -170,12 +170,73 @@ func TestInspectToken_EvidenceIsMasked(t *testing.T) {
 	assert.NotContains(t, ws[0].Evidence, "Ab")
 	assert.NotContains(t, ws[0].Evidence, "xZ")
 	assert.Contains(t, ws[0].Evidence, "Token: ****")
-	// A longer weak token keeps only its ends.
+	// A longer weak token shows none of its characters either: only its length and alphabet.
 	long := "aaaaaaaaaabbbbbbbbbb"
 	ls := InspectToken(long, TokenSource{Location: "cookie", Opaque: true}, swagger.Settings{})
 	require.Len(t, ls, 1)
-	assert.NotContains(t, ls[0].Evidence, long)
-	assert.Contains(t, ls[0].Evidence, "aa...bb")
+	assert.NotContains(t, ls[0].Evidence, "aa")
+	assert.NotContains(t, ls[0].Evidence, "bb")
+	assert.Contains(t, ls[0].Evidence, "Token: **** (opaque, 20 chars, ~16-symbol alphabet)")
+}
+
+func TestInspectToken_ConfiguredJWTIsANote(t *testing.T) {
+	t.Parallel()
+	now := fixedNow.Unix()
+	src := TokenSource{Location: `scan configuration global header "X-Token"`, Configured: true}
+	noExp := issues(t, makeJWT(t, map[string]any{"sub": "1"}), src, swagger.Settings{})
+	require.Len(t, noExp, 1)
+	assert.Equal(t, "note", noExp[0].level)
+	assert.True(t, strings.HasPrefix(noExp[0].message, `A JWT access token in the scan configuration (scan configuration global header "X-Token") without an exp`), noExp[0].message)
+	assert.NotContains(t, noExp[0].message, "The API issued")
+
+	long := issues(t, makeJWT(t, map[string]any{"iat": now, "exp": now + 30*86400}), src, swagger.Settings{})
+	require.Len(t, long, 1)
+	assert.Equal(t, "note", long[0].level)
+	assert.Contains(t, long[0].message, "in the scan configuration")
+
+	// The same token issued by the API in this scan is a warning, worded as the API's.
+	issued := issues(t, makeJWT(t, map[string]any{"sub": "1"}), TokenSource{Location: "x"}, swagger.Settings{})
+	require.Len(t, issued, 1)
+	assert.Equal(t, "warning", issued[0].level)
+	assert.True(t, strings.HasPrefix(issued[0].message, "The API issued a JWT access token"))
+}
+
+func makeJWTWithHeader(t testing.TB, header, claims map[string]any) string {
+	t.Helper()
+	enc := func(v any) string {
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	return enc(header) + "." + enc(claims) + ".c2lnbmF0dXJlLXNpZ25hdHVyZQ"
+}
+
+func TestInspectToken_RefreshByHeaderTyp(t *testing.T) {
+	t.Parallel()
+	now := fixedNow.Unix()
+	claims := map[string]any{"iat": now, "exp": now + 30*86400}
+	for _, typ := range []string{"rt+jwt", "refresh+jwt", "RT+JWT"} {
+		tok := makeJWTWithHeader(t, map[string]any{"alg": "HS256", "typ": typ}, claims)
+		assert.Empty(t, issues(t, tok, TokenSource{Location: "x"}, swagger.Settings{}), typ)
+	}
+	tok := makeJWTWithHeader(t, map[string]any{"alg": "HS256", "typ": "at+jwt"}, claims)
+	assert.Equal(t, []string{"jwt-long-lifetime"}, kinds(issues(t, tok, TokenSource{Location: "x"}, swagger.Settings{})))
+}
+
+func TestInspectToken_AlgEvidenceIsSanitized(t *testing.T) {
+	t.Parallel()
+	alg := "HS256\n| `x` " + strings.Repeat("A", 500)
+	tok := makeJWTWithHeader(t, map[string]any{"alg": alg}, map[string]any{"sub": "1"})
+	is := issues(t, tok, TokenSource{Location: "x"}, swagger.Settings{})
+	require.Len(t, is, 1)
+	_, after, ok := strings.Cut(is[0].evidence, "alg: ")
+	require.True(t, ok)
+	got, _, _ := strings.Cut(after, " | exp")
+	assert.LessOrEqual(t, len(got), maxAlgEvidenceLen+len("…"))
+	assert.NotContains(t, got, "|")
+	assert.NotContains(t, got, "`")
+	assert.NotContains(t, got, " ")
+	assert.True(t, strings.HasSuffix(got, "…"), got)
 }
 
 func newWeakTokenAnalyzer() *WeakTokenAnalyzer { return &WeakTokenAnalyzer{seen: &onceSet{}} }
@@ -258,7 +319,7 @@ func TestWeakTokenAnalyzer_CookiesAndHeaders(t *testing.T) {
 	h.Add("Set-Cookie", "jwt_session="+noExp+"; Path=/")
 	h.Add("Set-Cookie", "csrftoken=abc123; Path=/")                                           // CSRF, not a credential
 	h.Add("Set-Cookie", "theme=dark; Path=/")                                                 // not session-like
-	h.Add("Set-Cookie", "old_session=x1; Max-Age=0")                                          // being cleared
+	h.Add("Set-Cookie", "old_session=12345; Max-Age=0")                                       // being cleared
 	h.Add("Set-Cookie", "legacy_token=12345; Expires=Thu, 01 Jan 1970 00:00:00 GMT")          // expired
 	h.Add("Set-Cookie", "PHPSESSID=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822c; Path=/") // strong
 	h.Set("X-Auth-Token", "7777")
@@ -330,4 +391,122 @@ func TestRegistry_ResetRunForgetsReports(t *testing.T) {
 	assert.Equal(t, 0, count())
 	r.ResetRun()
 	assert.Equal(t, 1, count())
+}
+
+func TestWeakTokenAnalyzer_EchoSuppression(t *testing.T) {
+	t.Parallel()
+	noExp := makeJWT(t, map[string]any{"sub": "1"})
+	a := newWeakTokenAnalyzer()
+	body := []byte(`{"sessionId":1042}`)
+
+	// A numeric payload echoed back, whatever Go type holds it.
+	for _, sent := range []any{
+		map[string]any{"sessionId": 1042},
+		map[string]any{"sessionId": float64(1042)},
+		map[string]any{"sessionId": json.Number("1042")},
+		map[string]any{"ids": []any{int64(1042)}},
+	} {
+		assert.Empty(t, analyzeToken(a, AnalysisInput{ResponseBody: body, SentPayload: sent}), "%#v", sent)
+	}
+	// A response header "Bearer <token>" for a token the payload carried bare, and a sent header
+	// with another casing of the scheme.
+	h := http.Header{"Authorization": {"Bearer " + noExp}}
+	assert.Empty(t, analyzeToken(a, AnalysisInput{ResponseHeaders: h, SentPayload: map[string]any{"token": noExp}}))
+	assert.Empty(t, analyzeToken(a, AnalysisInput{ResponseHeaders: h, SentHeaders: map[string]string{"Authorization": "BEARER " + noExp}}))
+	// A short token inside the scan's Cookie header is an echo; inside an unrelated header it is not.
+	assert.Empty(t, analyzeToken(a, AnalysisInput{ResponseBody: []byte(`{"sid":"7391"}`), SentHeaders: map[string]string{"Cookie": "theme=dark; sid=7391"}}))
+	fs := analyzeToken(a, AnalysisInput{
+		Endpoint:     "/other",
+		ResponseBody: []byte(`{"session_token":"json"}`),
+		SentHeaders:  map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + noExp},
+	})
+	require.Len(t, fs, 1, "a 4-char token is not hidden by a sent header that merely contains it")
+	assert.Contains(t, fs[0].Evidence, `response body field "session_token"`)
+}
+
+func TestWeakTokenAnalyzer_SessionCookieNames(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{
+		"sid": true, "connect.sid": true, "PHPSESSID": true, "JSESSIONID": true, "ASP.NET_SessionId": true,
+		"laravel_session": true, "auth_token": true, "jwt": true, "auth": true, "session": true,
+		"token_type": false, "session_timeout": false, "session_ttl": false, "session_exp": false,
+		"token_expires": false, "session_lang": false, "session_state": false, "csrftoken": false,
+		"XSRF-TOKEN": false, "theme": false,
+	} {
+		assert.Equal(t, want, isSessionCookieName(name), name)
+	}
+
+	h := http.Header{}
+	for _, c := range []string{"token_type=1042", "session_timeout=3600", "session_state=1042", "session_lang=enus"} {
+		h.Add("Set-Cookie", c)
+	}
+	assert.Empty(t, analyzeToken(newWeakTokenAnalyzer(), AnalysisInput{ResponseHeaders: h}), "metadata cookies are not tokens")
+}
+
+func TestWeakTokenAnalyzer_NestedRefreshIsRefresh(t *testing.T) {
+	t.Parallel()
+	now := fixedNow.Unix()
+	long := makeJWT(t, map[string]any{"iat": now - 60, "exp": now + 30*86400})
+	body := []byte(`{"refresh":{"token":"` + long + `"},"access":{"token":"` + long + `"}}`)
+	fs := analyzeToken(newWeakTokenAnalyzer(), AnalysisInput{ResponseBody: body})
+	require.Len(t, fs, 1)
+	assert.Contains(t, fs[0].Evidence, `response body field "access.token"`)
+}
+
+func TestWeakTokenAnalyzer_TokenRedactions(t *testing.T) {
+	t.Parallel()
+	noExp := makeJWT(t, map[string]any{"sub": "1"})
+	strong := "3b241101-e2bb-4255-8caa-4f2b6d1b9a1e"
+	h := http.Header{}
+	h.Add("Set-Cookie", "sid=1042; Path=/")
+	h.Set("X-Auth-Token", "Bearer "+noExp)
+	body := []byte(`{"session_token":"` + strong + `","data":{"sessionId":7391}}`)
+
+	a := newWeakTokenAnalyzer()
+	for i := 0; i < 2; i++ {
+		in := AcquireInput(AnalysisInput{Method: "POST", Endpoint: "/login", StatusCode: 200, ResponseHeaders: h, ResponseBody: body})
+		fs := a.Analyze(in)
+		if i == 0 {
+			assert.Len(t, fs, 3)
+		} else {
+			assert.Empty(t, fs, "repeats are not reported again")
+		}
+		// Reported or not, every weak value is handed back for masking, the Bearer scheme
+		// stripped; a strong token is not.
+		assert.ElementsMatch(t, []string{"1042", noExp, "7391"}, in.TokenRedactions(), "round %d", i)
+		ReleaseInput(in)
+		assert.Empty(t, in.TokenRedactions(), "a released input forgets them")
+	}
+}
+
+func TestRedactionMask(t *testing.T) {
+	t.Parallel()
+	noExp := makeJWT(t, map[string]any{"sub": "1"})
+	m := RedactionMask(noExp)
+	assert.NotContains(t, m, noExp)
+	for _, seg := range strings.Split(noExp, ".") {
+		assert.NotContains(t, m, seg)
+	}
+	assert.Contains(t, m, "ey..."+noExp[len(noExp)-2:])
+	assert.Equal(t, "[REDACTED weak token, 4 chars]", RedactionMask("1042"))
+}
+
+func TestNormalizeTokenName(t *testing.T) { // not parallel: AllocsPerRun
+	for in, want := range map[string]string{
+		"sessionid": "sessionid", "Session_ID": "sessionid", "x-auth.token": "xauthtoken", "": "", "JWT": "jwt",
+	} {
+		assert.Equal(t, want, normalizeTokenName(in), in)
+	}
+	assert.Zero(t, testing.AllocsPerRun(100, func() { _ = normalizeTokenName("access_token"[7:]) }), "a clean name is not copied")
+}
+
+func BenchmarkWeakTokenAnalyzer_LargeHTML(b *testing.B) {
+	body := []byte("<html>" + strings.Repeat("<p>session token</p>", 10000) + "</html>")
+	a := newWeakTokenAnalyzer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		in := AcquireInput(AnalysisInput{Method: "GET", Endpoint: "/", StatusCode: 200, ResponseBody: body})
+		a.Analyze(in)
+		ReleaseInput(in)
+	}
 }

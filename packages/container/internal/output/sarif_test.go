@@ -551,3 +551,31 @@ func TestSARIFRuleMetadata_WeakTokenAndDeprecated(t *testing.T) {
 		}
 	}
 }
+
+// TestSARIF_WeakTokenTagsEveryCWE checks that a rule standing for two weaknesses is tagged with
+// both CWEs, and that each result names its own.
+func TestSARIF_WeakTokenTagsEveryCWE(t *testing.T) {
+	t.Parallel()
+	findings := []*classifier.Finding{
+		{RuleID: "swazz/weak-token", Level: classifier.SeverityWarning, Method: "POST", Endpoint: "/login", Profile: "RANDOM", CWEIDs: []string{"CWE-613"}},
+		{RuleID: "swazz/weak-token", Level: classifier.SeverityWarning, Method: "POST", Endpoint: "/session", Profile: "RANDOM", CWEIDs: []string{"CWE-331"}},
+	}
+	got := ToSARIF(findings, "test", "http://localhost")
+	run := got["runs"].([]map[string]any)[0]
+	rules := run["tool"].(map[string]any)["driver"].(map[string]any)["rules"].([]map[string]any)
+	if len(rules) != 1 {
+		t.Fatalf("want one rule, got %d", len(rules))
+	}
+	props := rules[0]["properties"].(map[string]any)
+	want := []string{"RANDOM", "external/cwe/cwe-331", "external/cwe/cwe-613"}
+	if tags := props["tags"].([]string); !reflect.DeepEqual(tags, want) {
+		t.Errorf("rule tags = %v, want %v", tags, want)
+	}
+	results := run["results"].([]map[string]any)
+	for i, cwe := range []string{"CWE-613", "CWE-331"} {
+		ids := results[i]["properties"].(map[string]any)["cweIds"].([]string)
+		if !reflect.DeepEqual(ids, []string{cwe}) {
+			t.Errorf("result %d cweIds = %v, want [%s]", i, ids, cwe)
+		}
+	}
+}

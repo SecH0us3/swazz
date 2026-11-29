@@ -52,6 +52,9 @@ type TokenSource struct {
 	// session token (a session-like cookie or body field) are held to them: a static API key in
 	// the scan configuration is the user's choice, not the API's.
 	Opaque bool
+	// Configured marks a token written into the scan configuration rather than issued in this
+	// scan: it is reported as a note, and worded as the configuration's token, not the API's.
+	Configured bool
 }
 
 // tokenIssue is one weakness of one token.
@@ -90,10 +93,7 @@ func (is tokenIssue) finding() swagger.AnalysisFinding {
 }
 
 func inspectToken(value string, src TokenSource, settings swagger.Settings, now time.Time) []tokenIssue {
-	value = strings.TrimSpace(value)
-	if len(value) >= 7 && strings.EqualFold(value[:7], "bearer ") {
-		value = strings.TrimSpace(value[7:])
-	}
+	value = normalizeTokenValue(value)
 	if value == "" || len(value) > maxTokenLen {
 		return nil
 	}
@@ -169,27 +169,57 @@ func numericClaim(claims map[string]any, name string) (float64, bool) {
 	return v, true
 }
 
-func isRefreshJWT(claims map[string]any) bool {
+// isRefreshJWT reports a refresh token by its claims (typ, token_use, token_type, type) or its
+// header typ ("refresh+jwt", the "rt+jwt" some issuers use).
+func isRefreshJWT(header, claims map[string]any) bool {
 	for _, k := range []string{"typ", "token_use", "token_type", "type"} {
 		if v, ok := claims[k].(string); ok && strings.Contains(strings.ToLower(v), "refresh") {
 			return true
 		}
 	}
+	if v, ok := header["typ"].(string); ok {
+		v = strings.ToLower(v)
+		return strings.Contains(v, "refresh") || v == "rt+jwt"
+	}
 	return false
+}
+
+// maxAlgEvidenceLen bounds the alg header copied into evidence: it is the target's text.
+const maxAlgEvidenceLen = 32
+
+// evidenceAlg is the JWT alg as evidence shows it: printable ASCII only, at most
+// maxAlgEvidenceLen characters, so a crafted header cannot break a report line or bloat it.
+func evidenceAlg(alg string) string {
+	b := make([]byte, 0, min(len(alg), maxAlgEvidenceLen))
+	for i := 0; i < len(alg) && len(b) < maxAlgEvidenceLen; i++ {
+		if c := alg[i]; c > ' ' && c < 0x7f && c != '|' && c != '`' {
+			b = append(b, c)
+		}
+	}
+	if len(alg) > len(b) {
+		return string(b) + "…"
+	}
+	return string(b)
 }
 
 func inspectJWT(token string, header, claims map[string]any, src TokenSource, settings swagger.Settings, now time.Time) []tokenIssue {
 	alg, _ := header["alg"].(string)
 	exp, hasExp := numericClaim(claims, "exp")
 	iat, hasIat := numericClaim(claims, "iat")
-	refresh := src.Refresh || isRefreshJWT(claims)
+	refresh := src.Refresh || isRefreshJWT(header, claims)
 	kind := "access token"
 	if refresh {
 		kind = "refresh token"
 	}
+	// Who the token is from: one issued in this scan is the API's doing; one in the scan
+	// configuration may be old or hand-made, so it is only a note.
+	subject, noExpLevel := "The API issued a JWT "+kind, "warning"
+	if src.Configured {
+		subject, noExpLevel = "A JWT "+kind+" in the scan configuration ("+src.Location+")", "note"
+	}
 
 	base := fmt.Sprintf("Location: %s | Token: %s (JWT %s, %d chars) | alg: %s",
-		src.Location, maskToken(token), kind, len(token), alg)
+		src.Location, maskToken(token), kind, len(token), evidenceAlg(alg))
 
 	if !hasExp {
 		iatText := "absent"
@@ -198,8 +228,8 @@ func inspectJWT(token string, header, claims map[string]any, src TokenSource, se
 		}
 		return []tokenIssue{{
 			kind:     "jwt-no-exp",
-			level:    "warning",
-			message:  fmt.Sprintf("The API issued a JWT %s without an exp (expiration) claim: it stays valid until its signing key changes, so a leaked token cannot age out.", kind),
+			level:    noExpLevel,
+			message:  subject + " without an exp (expiration) claim: it stays valid until its signing key changes, so a leaked token cannot age out.",
 			evidence: base + " | exp: absent | iat: " + iatText,
 			cwe:      "CWE-613",
 		}}
@@ -233,7 +263,7 @@ func inspectJWT(token string, header, claims map[string]any, src TokenSource, se
 	return []tokenIssue{{
 		kind:     "jwt-long-lifetime",
 		level:    "note",
-		message:  fmt.Sprintf("The API issued a JWT access token valid for %s, longer than the %s limit: a leaked token stays usable for that long.", formatLifetime(lifetime), formatLifetime(limit)),
+		message:  fmt.Sprintf("%s valid for %s, longer than the %s limit: a leaked token stays usable for that long.", subject, formatLifetime(lifetime), formatLifetime(limit)),
 		evidence: ev,
 		cwe:      "CWE-613",
 	}}
@@ -305,7 +335,8 @@ func inspectOpaque(token string, src TokenSource) (tokenIssue, bool) {
 		kind:     "opaque-low-entropy",
 		level:    "warning",
 		message:  "The API issued a session token that is guessable: " + why + ".",
-		evidence: fmt.Sprintf("Location: %s | Token: %s (opaque, %d chars) | estimated entropy: ~%.0f bits | Shannon: %.2f bits/char", src.Location, maskToken(token), len(token), bits, shannon),
+		// No character of a guessable token is shown: its length and alphabet are what matter.
+		evidence: fmt.Sprintf("Location: %s | Token: **** (opaque, %d chars, ~%d-symbol alphabet) | estimated entropy: ~%.0f bits | Shannon: %.2f bits/char", src.Location, len(token), alphabet, bits, shannon),
 		cwe:      "CWE-331",
 	}, true
 }
@@ -315,7 +346,8 @@ func inspectOpaque(token string, src TokenSource) (tokenIssue, bool) {
 // plus each distinct symbol. It over-estimates rather than under-estimates.
 func estimateAlphabet(s string) int {
 	var digits, lower, upper, nonHexLetter bool
-	symbols := map[byte]bool{}
+	var symbols [256]bool
+	n := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
@@ -332,10 +364,12 @@ func estimateAlphabet(s string) int {
 				nonHexLetter = true
 			}
 		default:
-			symbols[c] = true
+			if !symbols[c] {
+				symbols[c] = true
+				n++
+			}
 		}
 	}
-	n := len(symbols)
 	if (lower || upper) && !nonHexLetter && !(lower && upper) {
 		return 16 + n
 	}
@@ -371,7 +405,7 @@ func shannonPerChar(s string) float64 {
 	return h
 }
 
-// maskToken is the form a token takes in evidence: redact.Secret, the masking the runner's logs
+// maskToken is the form a JWT takes in evidence: redact.Secret, the masking the runner's logs
 // use, for a token long enough that its first and last characters give little away, and fully
 // masked otherwise.
 func maskToken(token string) string {
@@ -379,4 +413,14 @@ func maskToken(token string) string {
 		return "****"
 	}
 	return redact.Secret(token)
+}
+
+// RedactionMask is what a weak token is replaced with in a result's body, headers and findings
+// (see AnalysisInput.TokenRedactions): a JWT keeps the masked ends evidence shows, so the
+// replacement can be matched to its finding; an opaque token keeps only its length.
+func RedactionMask(token string) string {
+	if looksLikeJWT(token) {
+		return "[REDACTED weak JWT " + maskToken(token) + "]"
+	}
+	return fmt.Sprintf("[REDACTED weak token, %d chars]", len(token))
 }

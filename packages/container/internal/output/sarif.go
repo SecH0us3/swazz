@@ -26,7 +26,16 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 	// Collect unique rules and, for Task 64, track which profiles each rule fires on.
 	rulesMap := make(map[string]map[string]any)
 	ruleProfiles := make(map[string]map[string]bool) // ruleID → set of profile strings
+	ruleCWEs := make(map[string]map[string]bool)     // ruleID → CWE IDs its findings carry
 	for _, f := range findings {
+		for _, cwe := range f.CWEIDs {
+			if n, ok := strings.CutPrefix(cwe, "CWE-"); ok && n != "" {
+				if ruleCWEs[f.RuleID] == nil {
+					ruleCWEs[f.RuleID] = make(map[string]bool)
+				}
+				ruleCWEs[f.RuleID][n] = true
+			}
+		}
 		if _, ok := rulesMap[f.RuleID]; !ok {
 			r := map[string]any{
 				"id":                   f.RuleID,
@@ -61,6 +70,14 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 			tags = append(tags, p)
 		}
 		sort.Strings(tags)
+		// One rule can stand for several weaknesses (swazz/weak-token: CWE-613 lifetime, CWE-331
+		// entropy): every CWE its findings carry is tagged, the way Code Scanning reads them.
+		cweTags := make([]string, 0, len(ruleCWEs[id]))
+		for n := range ruleCWEs[id] {
+			cweTags = append(cweTags, "external/cwe/cwe-"+n)
+		}
+		sort.Strings(cweTags)
+		tags = append(tags, cweTags...)
 
 		props, ok := r["properties"].(map[string]any)
 		if !ok {
@@ -139,6 +156,9 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 		}
 		if f.Error != "" {
 			props["error"] = f.Error
+		}
+		if len(f.CWEIDs) > 0 {
+			props["cweIds"] = f.CWEIDs
 		}
 
 		msg := fmt.Sprintf("%s on %s %s with %s profile", statusStr, f.Method, f.Endpoint, f.Profile)

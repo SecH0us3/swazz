@@ -43,5 +43,6 @@ func (a *DeprecatedAPIAnalyzer) Analyze(input *AnalysisInput) []swagger.Analysis
 			input.Method, input.Endpoint, input.StatusCode, http.StatusText(input.StatusCode)),
 		OWASPAPICategory: []string{"API9:2023 Improper Assets Management"},
 		OWASPCategory:    []string{"A02:2025 Security Misconfiguration"},
+		CWEIDs:           []string{"CWE-1059"},
 	}}
 }

@@ -36,7 +36,8 @@ func testJWT(t *testing.T, claims map[string]any) string {
 
 // TestRunner_WeakTokenAndDeprecatedAPIReachReports runs a scan against a target that issues weak
 // tokens and still serves a deprecated operation, and checks the findings come out of the JSON
-// and SARIF reports once each, with their OWASP category, and without the tokens in clear.
+// and SARIF reports once each, with their OWASP category, and that no weak token is in clear in
+// any report (JSON, SARIF, HTML, Markdown, JUnit) or in the SSE stream the dashboard gets.
 func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 	now := time.Now().Unix()
 	loginJWT := testJWT(t, map[string]any{"sub": "u1"})                                      // no exp
@@ -98,12 +99,17 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 	col := classifier.New(nil).NewCollector()
 	sub := r.Subscribe()
 	done := make(chan struct{})
+	var sse []string // each result as the dashboard receives it
 	go func() {
 		defer close(done)
 		for evt := range sub {
 			if evt.Type == EventResult {
 				if res, ok := evt.Data.(*swagger.FuzzResult); ok {
 					col.Add(res)
+					b, err := json.Marshal(ToSSE(res))
+					if assert.NoError(t, err) {
+						sse = append(sse, string(b))
+					}
 				}
 			}
 		}
@@ -156,15 +162,67 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 		}
 	}
 
-	// The reports carry them, with the tokens masked.
+	// The finding on /api/session keeps its response body, with the tokens masked in it.
+	var sessionBody string
+	for _, f := range weak {
+		if f.Endpoint == "/api/session" {
+			b, err := json.Marshal(f.ResponseBody)
+			require.NoError(t, err)
+			sessionBody = string(b)
+		}
+	}
+	assert.Contains(t, sessionBody, "[REDACTED weak JWT ey...", "the body stays, the JWT is masked")
+	assert.Contains(t, sessionBody, "[REDACTED weak token, 6 chars]")
+	assert.Equal(t, "response_body", sourceOf(weak, `response body field "id_token"`))
+
+	// The reports carry them, with the tokens masked. loginJWT is the scan's own session: no
+	// report carries request headers, so it must not be in any of them either.
 	js, err := json.Marshal(output.ToJSON(findings, nil, "test"))
 	require.NoError(t, err)
 	sarif, err := json.Marshal(output.ToSARIF(findings, "test", srv.URL))
 	require.NoError(t, err)
-	for name, report := range map[string]string{"json": string(js), "sarif": string(sarif)} {
-		assert.Contains(t, report, "swazz/weak-token", name)
-		assert.Contains(t, report, "swazz/deprecated-api-leak", name)
-		assert.NotContains(t, report, staticJWT, name)
+	reports := map[string]string{
+		"json":     string(js),
+		"sarif":    string(sarif),
+		"html":     output.ToHTML(findings, nil),
+		"markdown": string(output.ToMarkdown(findings, nil, "test")),
+		"junit":    string(output.ToJUnit(findings, nil)),
+	}
+	for name, report := range reports {
+		if name != "html" { // the HTML report shows rule titles, not IDs
+			assert.Contains(t, report, "swazz/weak-token", name)
+			assert.Contains(t, report, "swazz/deprecated-api-leak", name)
+		}
+		if name != "junit" { // JUnit carries no response bodies
+			assert.Contains(t, report, "REDACTED weak", "%s report shows the masked body", name)
+		}
+		for tok, label := range map[string]string{staticJWT: "staticJWT", loginJWT: "loginJWT", sessionJWT: "sessionJWT", "a1b2c3": "session_token"} {
+			assert.NotContains(t, report, tok, "%s report holds %s", name, label)
+			// Nor any of a JWT's segments (the HTML report cuts long values).
+			if strings.Count(tok, ".") == 2 {
+				for _, seg := range strings.Split(tok, ".")[:2] {
+					assert.NotContains(t, report, seg, "%s report holds a segment of %s", name, label)
+				}
+			}
+		}
+	}
+	// The stream: responses, response headers and findings never hold a weak token. Request
+	// headers are the one exception: they carry the session the scan sends (loginJWT and
+	// staticJWT), as in every scan, and no token the API issued during it.
+	require.NotEmpty(t, sse)
+	for _, evt := range sse {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(evt), &m))
+		reqHeaders, err := json.Marshal(m["requestHeaders"])
+		require.NoError(t, err)
+		delete(m, "requestHeaders")
+		rest, err := json.Marshal(m)
+		require.NoError(t, err)
+		for _, tok := range []string{staticJWT, loginJWT, sessionJWT, "a1b2c3"} {
+			assert.NotContains(t, string(rest), tok)
+		}
+		assert.NotContains(t, string(reqHeaders), sessionJWT)
+		assert.NotContains(t, string(reqHeaders), "a1b2c3")
 	}
 	assert.Contains(t, string(js), "API2:2023 Broken Authentication")
 	assert.Contains(t, string(js), "API9:2023 Improper Assets Management")
@@ -190,6 +248,15 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 	assert.Contains(t, rules["swazz/weak-token"], "Weak session token")
 	assert.Contains(t, rules["swazz/weak-token"], "CWE-613")
 	assert.Contains(t, rules["swazz/deprecated-api-leak"], "deprecated in the OpenAPI spec")
+}
+
+func sourceOf(fs []*classifier.Finding, location string) string {
+	for _, f := range fs {
+		if strings.HasPrefix(f.Error, "Location: "+location) {
+			return f.Source
+		}
+	}
+	return ""
 }
 
 func TestRunner_SessionCredentialsNeedResponseAnalysis(t *testing.T) {
@@ -220,5 +287,5 @@ collect:
 	require.Len(t, results, 1, "only the inspection with response analysis on reports")
 	require.Len(t, results[0].AnalyzerFindings, 1)
 	assert.Equal(t, "CONFIG", results[0].Method)
-	assert.Equal(t, "(scan configuration)", results[0].Endpoint)
+	assert.Equal(t, "(scan-configuration)", results[0].Endpoint)
 }

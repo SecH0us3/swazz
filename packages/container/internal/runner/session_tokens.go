@@ -114,9 +114,11 @@ func (r *Runner) reportCredential(kind, name, value string, credential bool, iss
 		res.Method, res.Endpoint, res.ResolvedPath, res.Status = origin.method, origin.path, origin.path, origin.status
 	} else {
 		src.Location = fmt.Sprintf("scan configuration %s %q", label, name)
+		src.Configured = true
 		// No request was sent for it. Status 200 keeps the status-code rule quiet (2xx is ignored
-		// by default) where 0 would read as a network error.
-		res.Method, res.Endpoint, res.Status = "CONFIG", "(scan configuration)", 200
+		// by default) where 0 would read as a network error. No space in the endpoint: SARIF
+		// writes it into an artifact URI.
+		res.Method, res.Endpoint, res.Status = "CONFIG", "(scan-configuration)", 200
 	}
 	findings := analyzer.InspectToken(value, src, settings)
 	if len(findings) == 0 {

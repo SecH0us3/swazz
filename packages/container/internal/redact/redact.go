@@ -8,23 +8,30 @@
 // so a report never shows more of a secret than a log line does.
 package redact
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // Secret masks s, keeping only enough of it to tell two secrets apart: a "Bearer " prefix and the
 // first and last characters of the secret. A secret of six characters or fewer is masked whole.
+// Characters are counted as runes, so a non-ASCII secret is never cut inside a character.
 func Secret(s string) string {
 	if s == "" {
 		return ""
 	}
-	if strings.HasPrefix(strings.ToLower(s), "bearer ") {
-		token := s[7:]
-		if len(token) <= 6 {
-			return "Bearer ****"
-		}
-		return "Bearer " + token[:3] + "..." + token[len(token)-3:]
+	if len(s) >= 7 && strings.EqualFold(s[:7], "bearer ") {
+		// Extra spaces after the scheme do not count towards the secret's length.
+		return "Bearer " + keepEnds(strings.TrimLeft(s[7:], " "), 3)
 	}
-	if len(s) <= 6 {
+	return keepEnds(s, 2)
+}
+
+// keepEnds is s with all but its first and last n runes elided, or "****" for six runes or fewer.
+func keepEnds(s string, n int) string {
+	if utf8.RuneCountInString(s) <= 6 {
 		return "****"
 	}
-	return s[:2] + "..." + s[len(s)-2:]
+	r := []rune(s)
+	return string(r[:n]) + "..." + string(r[len(r)-n:])
 }

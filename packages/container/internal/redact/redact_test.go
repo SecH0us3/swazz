@@ -17,6 +17,10 @@ func TestSecret(t *testing.T) {
 		"Bearer 1234":             "Bearer ****",
 		"bearer abcdefgh":         "Bearer abc...fgh",
 		"eyJhbGciOiJIUzI1NiJ9.xy": "ey...xy",
+		"Bearer     abc":          "Bearer ****", // extra spaces do not lengthen the secret
+		"BEARER abcdefgh":         "Bearer abc...fgh",
+		"пароль-секрет":           "па...ет", // cut between runes, never inside one
+		"пароль":                  "****",
 	}
 	for in, want := range cases {
 		if got := Secret(in); got != want {
