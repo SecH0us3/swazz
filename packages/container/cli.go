@@ -319,34 +319,20 @@ func runCLIErr(args []string) error {
 	// result of a long scan until it ends grew without bound.
 	collector := cls.NewCollector()
 	resultsCh := r.Subscribe()
-	resultsDone := make(chan struct{})
-
-	go func() {
-		defer close(resultsDone)
-		var lastEndpoint string
-		var lastProfile string
-		for evt := range resultsCh {
-			if evt.Type == runner.EventResult {
-				if res, ok := evt.Data.(*swagger.FuzzResult); ok {
-					collector.Add(res)
-				}
-			} else if evt.Type == runner.EventProgress {
-				if stats, ok := evt.Data.(swagger.RunStats); ok {
-					if *progressOnChangeFlag {
-						currEp := stats.Progress.CurrentEndpoint
-						currProf := stats.Progress.CurrentProfile
-						if (currEp != "" && currEp != lastEndpoint) || (currProf != "" && currProf != lastProfile) {
-							lastEndpoint = currEp
-							lastProfile = currProf
-							printProgressClean(stats)
-						}
-					} else {
-						printProgress(stats)
-					}
-				}
+	var lastEndpoint, lastProfile string
+	resultsDone, runEnded := consumeRunEvents(resultsCh, collector.Add, func(stats swagger.RunStats) {
+		if *progressOnChangeFlag {
+			currEp := stats.Progress.CurrentEndpoint
+			currProf := stats.Progress.CurrentProfile
+			if (currEp != "" && currEp != lastEndpoint) || (currProf != "" && currProf != lastProfile) {
+				lastEndpoint = currEp
+				lastProfile = currProf
+				printProgressClean(stats)
 			}
+		} else {
+			printProgress(stats)
 		}
-	}()
+	})
 
 	var oldState *term.State
 	isRaw := false
@@ -418,6 +404,7 @@ func runCLIErr(args []string) error {
 	}
 
 	restoreTerm()
+	waitForRunEnd(runEnded, runEndDrainTimeout)
 	r.Unsubscribe(resultsCh)
 	<-resultsDone
 
@@ -541,4 +528,49 @@ func runCLIErr(args []string) error {
 		return errors.Join(exportErr, &severityThresholdError{threshold: *failOnSeverity})
 	}
 	return exportErr
+}
+
+// consumeRunEvents passes each result and progress event of events to onResult and onProgress,
+// on one goroutine. done is closed when events is, and ended when the run's end event (complete
+// or error) has been seen: every result the run queued before it has been passed on by then.
+func consumeRunEvents(events <-chan runner.Event, onResult func(*swagger.FuzzResult), onProgress func(swagger.RunStats)) (done, ended <-chan struct{}) {
+	doneCh, endedCh := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		seenEnd := false
+		for evt := range events {
+			switch evt.Type {
+			case runner.EventResult:
+				if res, ok := evt.Data.(*swagger.FuzzResult); ok {
+					onResult(res)
+				}
+			case runner.EventProgress:
+				if stats, ok := evt.Data.(swagger.RunStats); ok {
+					onProgress(stats)
+				}
+			case runner.EventComplete, runner.EventError:
+				if !seenEnd {
+					seenEnd = true
+					close(endedCh)
+				}
+			}
+		}
+	}()
+	return doneCh, endedCh
+}
+
+// runEndDrainTimeout bounds how long the CLI waits for the run's end event once Start returns.
+const runEndDrainTimeout = 30 * time.Second
+
+// waitForRunEnd waits until the results consumer has seen the run's end event. Start returns
+// once that event is queued, not delivered: results queued before it (late OOB callbacks found
+// during --oob-wait among them) would be lost, and missing from the reports and from
+// --fail-on-severity, if the CLI unsubscribed at once. The end event is queued after every
+// result, so seeing it means they all arrived.
+func waitForRunEnd(ended <-chan struct{}, timeout time.Duration) {
+	select {
+	case <-ended:
+	case <-time.After(timeout):
+		logger.Warn("The run's last events did not arrive within %s; the reports may miss its last results", timeout)
+	}
 }

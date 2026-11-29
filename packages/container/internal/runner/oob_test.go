@@ -276,6 +276,7 @@ func TestOOBRedirectGuard(t *testing.T) {
 func TestHandleOOBInteraction_Finding(t *testing.T) {
 	r := New(&swagger.Config{RunID: "run"}, nil)
 	defer r.Close()
+	r.SetOOBWait(0) // a DNS lookup is reported at once, not held for an HTTP request (oob_review_test.go)
 	events := r.Subscribe()
 	defer r.Unsubscribe(events)
 

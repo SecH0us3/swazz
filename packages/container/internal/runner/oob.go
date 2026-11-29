@@ -8,6 +8,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -153,18 +154,21 @@ func (r *Runner) oobRedirectGuard(next func(*http.Request, []*http.Request) erro
 	}
 }
 
-// isOOBCallbackURL reports whether u points at one of the run's OOB callbacks: it carries a token
-// the run is waiting on, or names the run's OOB server or DNS zone.
+// isOOBCallbackURL reports whether u points at one of the run's OOB callbacks: it names the
+// run's OOB server (its host and port, whatever the path: a listener finds a token anywhere in
+// it) or DNS zone, or carries a token the run is waiting on, in any form a listener accepts.
+// Hosts are compared in one normalized form (oobHostPort), the same for both sides.
 func (r *Runner) isOOBCallbackURL(u *url.URL) bool {
 	if u == nil {
 		return false
 	}
-	for _, tok := range oobUUIDsInRequest(u.String(), nil, nil) {
-		if canon, ok := oob.ParseToken(tok); ok && r.oobStore.Has(canon) {
+	query, _ := url.QueryUnescape(u.RawQuery)
+	for _, tok := range oob.TokensIn(u.Hostname() + " " + u.Path + " " + query + " " + u.Fragment) {
+		if r.oobStore.Has(tok) || r.oobHeldHas(tok) {
 			return true
 		}
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	host, port := oobHostPort(u)
 	if d := r.oobDNSDomain; d != "" && (host == d || strings.HasSuffix(host, "."+d)) {
 		return true
 	}
@@ -172,10 +176,30 @@ func (r *Runner) isOOBCallbackURL(u *url.URL) bool {
 		return false
 	}
 	base, err := url.Parse(generator.OOBBaseURL(r.config.Settings.OOBServerURL))
-	if err != nil || base.Host == "" {
+	if err != nil || base.Hostname() == "" {
 		return false
 	}
-	return strings.EqualFold(base.Host, u.Host) && strings.HasPrefix(u.Path, base.Path)
+	bh, bp := oobHostPort(base)
+	return host == bh && port == bp
+}
+
+// oobHostPort is u's host, lowercased, without a trailing dot and with an IP in its canonical
+// form, and its port, the scheme's default when u names none.
+func oobHostPort(u *url.URL) (host, port string) {
+	host = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	port = u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https", "wss":
+			port = "443"
+		case "http", "ws":
+			port = "80"
+		}
+	}
+	return host, port
 }
 
 // HandleOOBTrigger reports an HTTP callback for uuid, with nothing known of who made it.
@@ -183,24 +207,185 @@ func (r *Runner) HandleOOBTrigger(uuid string) {
 	r.HandleOOBInteraction(uuid, oob.Interaction{Protocol: oob.ProtocolHTTP})
 }
 
+// maxDNSUpgradeWindow is the longest a DNS interaction is held for an HTTP request for the same
+// token to follow (a target resolves the host, then connects), so the finding shows both. It is
+// never longer than the run's OOB wait, and the run reports what it holds before it ends.
+const maxDNSUpgradeWindow = 3 * time.Second
+
+// heldOOB is a token whose DNS interaction is being held for an HTTP one (heldDNS).
+type heldOOB struct {
+	ctx   *oob.OOBContext
+	dns   oob.Interaction
+	timer *time.Timer
+}
+
 // HandleOOBInteraction reports a callback for an OOB token this run sent: the target (or
 // whatever acted on the payload) made a request, or a DNS lookup, for the URL it was given. A
-// token the run did not send, or one already reported, is ignored: the first interaction for a
-// token makes the finding. in is attacker-influenced and cleaned here before it is shown.
+// token the run did not send, or one already reported, is ignored. in is attacker-influenced and
+// cleaned here before it is shown.
+//
+// A token is reported once. An HTTP interaction reports it at once. A DNS interaction is held
+// for a short window (maxDNSUpgradeWindow, at most the run's OOB wait): an HTTP one for the same
+// token in it makes one dns+http finding, and otherwise the DNS one is reported alone.
 func (r *Runner) HandleOOBInteraction(uuid string, in oob.Interaction) {
 	if tok, ok := oob.ParseToken(uuid); ok {
 		uuid = tok
+	}
+	in = in.Clean()
+	if !r.beginOOBReport() {
+		// The run has sent its last results (flushHeldOOB): a report now would follow its end event.
+		logger.Debug("[OOB] Ignoring a callback after the run's end: %s", uuid)
+		return
+	}
+	defer r.oobReporting.Done()
+
+	if in.Protocol == oob.ProtocolHTTP {
+		if held := r.takeHeldOOB(uuid); held != nil {
+			r.reportOOB(held.ctx, uuid, held.dns, &in)
+			return
+		}
 	}
 	ctx, ok := r.oobStore.GetAndRemoveUUID(uuid)
 	if !ok {
 		logger.Debug("OOB UUID not found or already processed: %s", uuid)
 		return
 	}
-	in = in.Clean()
+	if in.Protocol == oob.ProtocolDNS {
+		if window := min(time.Duration(r.oobWait.Load()), maxDNSUpgradeWindow); window > 0 && r.holdDNS(ctx, uuid, in, window) {
+			return
+		}
+	}
+	r.reportOOB(ctx, uuid, in, nil)
+}
+
+// holdDNS holds the DNS interaction in for uuid for window, and reports false when it cannot,
+// because the run is already reporting its last results (flushHeldOOB).
+func (r *Runner) holdDNS(ctx *oob.OOBContext, uuid string, in oob.Interaction, window time.Duration) bool {
+	r.oobHeldMu.Lock()
+	defer r.oobHeldMu.Unlock()
+	if r.oobHeldClosed {
+		return false
+	}
+	if r.oobHeld == nil {
+		r.oobHeld = make(map[string]*heldOOB)
+	}
+	h := &heldOOB{ctx: ctx, dns: in}
+	h.timer = time.AfterFunc(window, func() {
+		if !r.beginOOBReport() {
+			return // flushHeldOOB reports it
+		}
+		defer r.oobReporting.Done()
+		if held := r.takeHeldOOB(uuid); held != nil {
+			r.reportOOB(held.ctx, uuid, held.dns, nil)
+		}
+	})
+	r.oobHeld[uuid] = h
+	return true
+}
+
+// takeHeldOOB removes and returns the held DNS interaction for uuid, or nil.
+func (r *Runner) takeHeldOOB(uuid string) *heldOOB {
+	r.oobHeldMu.Lock()
+	defer r.oobHeldMu.Unlock()
+	h, ok := r.oobHeld[uuid]
+	if !ok {
+		return nil
+	}
+	delete(r.oobHeld, uuid)
+	h.timer.Stop()
+	return h
+}
+
+// beginOOBReport counts a report in progress (oobReporting), so flushHeldOOB can wait for it
+// before the run's end event, and reports false once the run has sent its last results.
+func (r *Runner) beginOOBReport() bool {
+	r.oobHeldMu.Lock()
+	defer r.oobHeldMu.Unlock()
+	if r.oobHeldClosed {
+		return false
+	}
+	r.oobReporting.Add(1)
+	return true
+}
+
+// oobHeldCount is the number of DNS interactions held for an HTTP one.
+func (r *Runner) oobHeldCount() int {
+	r.oobHeldMu.Lock()
+	defer r.oobHeldMu.Unlock()
+	return len(r.oobHeld)
+}
+
+func (r *Runner) oobHeldHas(uuid string) bool {
+	r.oobHeldMu.Lock()
+	defer r.oobHeldMu.Unlock()
+	_, ok := r.oobHeld[uuid]
+	return ok
+}
+
+// flushHeldOOB reports every held DNS interaction now, after the reports in progress: the run is
+// ending, and its results must reach its reports before its end event. No report starts after it.
+func (r *Runner) flushHeldOOB() {
+	r.oobHeldMu.Lock()
+	r.oobHeldClosed = true
+	r.oobHeldMu.Unlock()
+	r.oobReporting.Wait()
+	r.oobHeldMu.Lock()
+	held := r.oobHeld
+	r.oobHeld = nil
+	r.oobHeldMu.Unlock()
+	uuids := make([]string, 0, len(held))
+	for uuid, h := range held {
+		h.timer.Stop()
+		uuids = append(uuids, uuid)
+	}
+	slices.Sort(uuids)
+	for _, uuid := range uuids {
+		r.reportOOB(held[uuid].ctx, uuid, held[uuid].dns, nil)
+	}
+}
+
+// resetOOB forgets the held DNS interactions without reporting them, and the count of reported
+// ones: a new run starts.
+func (r *Runner) resetOOB() {
+	r.oobHeldMu.Lock()
+	for _, h := range r.oobHeld {
+		h.timer.Stop()
+	}
+	r.oobHeld = nil
+	r.oobHeldClosed = false
+	r.oobHeldMu.Unlock()
+	r.oobConfirmed.Store(0)
+}
+
+// SetOOBDropCounter gives the run a count of the callbacks its listeners dropped at their rate
+// limit, so its summary can say its OOB results may be incomplete.
+func (r *Runner) SetOOBDropCounter(dropped func() int64) {
+	if dropped == nil {
+		r.oobDropped.Store(nil)
+		return
+	}
+	r.oobDropped.Store(&dropped)
+}
+
+// oobDroppedCount is the number of callbacks the run's listeners dropped, 0 when unknown.
+func (r *Runner) oobDroppedCount() int64 {
+	if f := r.oobDropped.Load(); f != nil {
+		return (*f)()
+	}
+	return 0
+}
+
+// reportOOB publishes the finding for the token uuid of ctx: in is its first interaction, and
+// then, when set, the HTTP request that followed a DNS lookup.
+func (r *Runner) reportOOB(ctx *oob.OOBContext, uuid string, in oob.Interaction, then *oob.Interaction) {
 	r.oobConfirmed.Add(1)
 
 	where := ctx.EndpointWithParam()
-	logger.Warn("[OOB] Out-of-Band (OOB) %s interaction detected for %s", strings.ToUpper(in.Protocol), where)
+	proto := in.Protocol
+	if then != nil {
+		proto = oob.ProtocolDNSHTTP
+	}
+	logger.Warn("[OOB] Out-of-Band (OOB) %s interaction detected for %s", strings.ToUpper(proto), where)
 
 	// Parse method and path template from ctx.Endpoint (which has format "METHOD PATH")
 	method := "FUZZ"
@@ -227,7 +412,7 @@ func (r *Runner) HandleOOBInteraction(uuid string, in oob.Interaction) {
 		res.RequestHeaders = ctx.Request.Headers
 	}
 
-	finding := oobFinding(ctx, uuid, in)
+	finding := oobFinding(ctx, uuid, in, then)
 	res.AnalyzerFindings = []swagger.AnalysisFinding{finding}
 	res.OWASPCategory = finding.OWASPCategory
 
@@ -270,25 +455,40 @@ func classifyOOBPayload(payload any) oobKind {
 	return oobKindSSRF
 }
 
-// oobFinding is the finding for the callback in to the token uuid of ctx.
-func oobFinding(ctx *oob.OOBContext, uuid string, in oob.Interaction) swagger.AnalysisFinding {
+// oobFinding is the finding for the token uuid of ctx: in is its first interaction, then the
+// HTTP request that followed a DNS lookup, if any. A DNS lookup alone is a warning (something
+// resolved the name, usually the target's resolver); an HTTP request is an error.
+func oobFinding(ctx *oob.OOBContext, uuid string, in oob.Interaction, then *oob.Interaction) swagger.AnalysisFinding {
 	kind := classifyOOBPayload(ctx.Payload)
-	how := "made an HTTP request to"
-	if in.Protocol == oob.ProtocolDNS {
-		how = "resolved the host name of"
+	proto, how, level := in.Protocol, "made an HTTP request to", "error"
+	switch {
+	case then != nil:
+		proto, how = oob.ProtocolDNSHTTP, "resolved the host name of, then made an HTTP request to,"
+	case in.Protocol == oob.ProtocolDNS:
+		how, level = "resolved the host name of", "warning"
 	}
 	msg := fmt.Sprintf("Out-of-Band (OOB) interaction confirmed: the target %s the unique callback URL sent to %s, indicating %s. Payload: %v",
 		how, ctx.EndpointWithParam(), kind.what, ctx.Payload)
 
-	evidence := []string{"token=" + uuid, "protocol=" + in.Protocol}
-	if in.RemoteAddr != "" {
-		evidence = append(evidence, "source="+in.RemoteAddr)
+	evidence := []string{"token=" + uuid, "protocol=" + proto}
+	if ctx.Param != "" {
+		evidence = append(evidence, "param="+ctx.Param)
 	}
-	if in.Method != "" {
-		evidence = append(evidence, "method="+in.Method)
+	httpIn := in
+	if then != nil {
+		httpIn = *then
 	}
-	if in.UserAgent != "" {
-		evidence = append(evidence, fmt.Sprintf("user-agent=%q", in.UserAgent))
+	if httpIn.RemoteAddr != "" {
+		evidence = append(evidence, "source="+httpIn.RemoteAddr)
+	}
+	if then != nil && in.RemoteAddr != "" {
+		evidence = append(evidence, "resolver="+in.RemoteAddr)
+	}
+	if httpIn.Method != "" {
+		evidence = append(evidence, "method="+httpIn.Method)
+	}
+	if httpIn.UserAgent != "" {
+		evidence = append(evidence, fmt.Sprintf("user-agent=%q", httpIn.UserAgent))
 	}
 	if in.QName != "" {
 		evidence = append(evidence, "query="+in.QName+" "+in.QType)
@@ -298,12 +498,12 @@ func oobFinding(ctx *oob.OOBContext, uuid string, in oob.Interaction) swagger.An
 			evidence = append(evidence, "delay="+d.Round(time.Millisecond).String())
 		}
 	}
-	if in.Protocol == oob.ProtocolDNS {
+	if proto == oob.ProtocolDNS {
 		evidence = append(evidence, "note=a DNS lookup shows the name was resolved (usually by the target's resolver), not that a connection followed")
 	}
 	return swagger.AnalysisFinding{
-		RuleID:           "swazz/oob-interaction",
-		Level:            "error",
+		RuleID:           swagger.OOBInteractionRuleID,
+		Level:            level,
 		Message:          msg,
 		Evidence:         strings.Join(evidence, " | "),
 		OWASPCategory:    kind.owasp,

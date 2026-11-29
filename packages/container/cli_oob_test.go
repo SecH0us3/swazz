@@ -66,16 +66,20 @@ func TestOOBFlags_DNS(t *testing.T) {
 // Settings that would leave callbacks unseen are refused, not run silently.
 func TestOOBFlags_FailClosed(t *testing.T) {
 	for _, args := range [][]string{
-		{"--oob-listen", "0.0.0.0:8099"},                                       // where does the target reach it?
-		{"--oob-listen", ":8099"},                                              // same
-		{"--oob-listen", "8099"},                                               // not host:port
-		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "ftp://x"},        // not http(s)
-		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://u:p@x"},   // credentials
-		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://x/?q=1"},  // query
+		{"--oob-listen", "0.0.0.0:8099"},                                      // where does the target reach it?
+		{"--oob-listen", ":8099"},                                             // same
+		{"--oob-listen", "8099"},                                              // not host:port
+		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "ftp://x"},       // not http(s)
+		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://u:p@x"},  // credentials
+		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://x/?q=1"}, // query
 		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://x", "--oob-wait", "2h"},
 		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://x", "--oob-dns-domain", "bad_name"},
 		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://x", "--oob-dns-domain", "a.example", "--oob-dns-ip", "nope"},
 		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://x", "--oob-dns-ip", "1.2.3.4"}, // no zone
+		{"--oob-listen", "127.0.0.1:0"},                                                             // payloads could not name the bound port
+		{"--oob-listen", "0.0.0.0:0", "--oob-public-url", "http://x"},                               // same
+		{"--oob-listen", "127.0.0.1:99999"},                                                         // no such port
+		{"--oob-listen", "0.0.0.0:8099", "--oob-public-url", "http://x", "--oob-dns-domain", strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + "." + strings.Repeat("c", 60) + "." + strings.Repeat("d", 40) + ".example"}, // no room for the token label
 		{"--oob-public-url", "http://x"}, // no listener
 		{"--oob-dns-domain", "a.example"},
 		{"--oob-wait", "1m"},
@@ -83,4 +87,21 @@ func TestOOBFlags_FailClosed(t *testing.T) {
 		_, _, err := prepareOOB(t, args...)
 		assert.Error(t, err, "%v", args)
 	}
+}
+
+func TestOOBFlags_DNSListenFollowsLoopback(t *testing.T) {
+	s, _, err := prepareOOB(t, "--oob-listen", "127.0.0.1:8099", "--oob-dns-domain", "oob.example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "127.0.0.1:53", s.dnsListen, "a loopback listener keeps its DNS listener on loopback")
+
+	s, _, err = prepareOOB(t, "--oob-listen", "127.0.0.1:8099", "--oob-dns-domain", "oob.example.com", "--oob-dns-listen", ":5353")
+	require.NoError(t, err)
+	assert.Equal(t, ":5353", s.dnsListen, "an explicit --oob-dns-listen wins")
+
+	// The longest zone that leaves room for <32 hex>.<zone> within 253 characters is accepted.
+	zone := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", maxOOBDNSDomain-63*3-3-8) + ".example"
+	require.Len(t, zone, maxOOBDNSDomain)
+	_, _, err = prepareOOB(t, "--oob-listen", "203.0.113.5:8099", "--oob-dns-domain", zone)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len("0123456789abcdef0123456789abcdef."+zone), 253)
 }

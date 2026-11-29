@@ -206,6 +206,15 @@ type Runner struct {
 	oobWait atomic.Int64
 	// oobConfirmed counts the callbacks the run has reported.
 	oobConfirmed atomic.Int64
+	// oobHeld holds DNS interactions waiting for an HTTP one for the same token (oob.go).
+	oobHeldMu sync.Mutex
+	oobHeld   map[string]*heldOOB
+	// oobHeldClosed: the run has reported what it held and holds nothing more (flushHeldOOB).
+	oobHeldClosed bool
+	// oobReporting counts the OOB reports in progress (beginOOBReport).
+	oobReporting sync.WaitGroup
+	// oobDropped, when set, counts the callbacks the run's listeners dropped (SetOOBDropCounter).
+	oobDropped atomic.Pointer[func() int64]
 
 	mcpClient      mcp.Client
 	mcpMutex       sync.Mutex
@@ -512,7 +521,8 @@ func (r *Runner) Start(ctx context.Context) error {
 
 	// Wait a grace period for late OOB callbacks (a queue worker, a delayed job). Only a run whose
 	// callbacks reach it has anything to wait for.
-	if wait := time.Duration(r.oobWait.Load()); !r.stopped() && r.oobStore.Size() > 0 && r.oobReceiver.Load() && wait > 0 {
+	// A DNS interaction held for its HTTP request (holdDNS) is waited for too.
+	if wait := time.Duration(r.oobWait.Load()); !r.stopped() && r.oobStore.Size()+r.oobHeldCount() > 0 && r.oobReceiver.Load() && wait > 0 {
 		r.announceOOBHandOver()
 		logger.Info("[OOB] Waiting %s for pending OOB interactions (%d token(s) unanswered)...", wait, r.oobStore.Size())
 		select {
