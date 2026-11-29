@@ -273,7 +273,8 @@ export function MainWorkspace({
     // A tab whose button is not shown cannot stay open, from a link or Back included. These are
     // corrections, not navigation, so they rewrite the current history entry.
     const licenseKnown = useAppStore((state) => state.licenseStatus !== null);
-    // Compare renders only when it can be opened; until then Scan History shows.
+    // Compare renders only when it can be opened; until then (a license that is still loading or
+    // failed to load included) Scan History shows in its place, never a blank pane.
     const canCompare = !!compareRunIdA && !!compareRunIdB && gateCloudHistory.unlocked;
     const compareLockFinal = isGateLockFinal(gateCloudHistory, licenseKnown);
     useEffect(() => {
@@ -564,7 +565,7 @@ export function MainWorkspace({
                         )}
                     </div>
 
-                    {activeTab === 'history' ? (
+                    {activeTab === 'history' || (activeTab === 'compare' && !canCompare) ? (
                         <HistoryPage 
                             runs={runs}
                             onLoadRun={(runId, importedRun) => {

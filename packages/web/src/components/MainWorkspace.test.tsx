@@ -300,6 +300,17 @@ describe('MainWorkspace Component', () => {
         expect(screen.queryByTestId('mock-compare-page')).not.toBeInTheDocument();
     });
 
+    it('license not loaded -> Scan History shows in place of a Compare link', async () => {
+        localStorage.setItem('swazz_token', 't');
+        mockGateState = { unlocked: false, gateType: 'paid', lockMessage: 'Locked' };
+        useAppStore.setState({ activeTab: 'compare', compareRunIdA: 'run-a', compareRunIdB: 'run-b', licenseStatus: null });
+        render(<MainWorkspace {...defaultProps} />);
+        await new Promise(r => setTimeout(r, 0));
+        expect(useAppStore.getState().activeTab).toBe('compare');
+        expect(screen.queryByTestId('mock-compare-page')).not.toBeInTheDocument();
+        expect(screen.getByTestId('mock-history-page')).toBeInTheDocument();
+    });
+
     it('rewrites a Compare link at once for a coming-soon gate', async () => {
         localStorage.setItem('swazz_token', 't');
         mockGateState = { unlocked: false, gateType: 'coming_soon', lockMessage: 'Soon' };
