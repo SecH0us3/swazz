@@ -4,6 +4,7 @@
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
 import { parseAppPath } from './src/utils/appRoute';
+import { ACCEPT_INVITE_PATH } from './src/utils/invitations';
 
 interface Env {
   API_URL: string;
@@ -33,21 +34,34 @@ function wantsHtml(request: Request): boolean {
 
 /**
  * Serves a static file, or the app shell (index.html) for the dashboard's client-side routes
- * (/projects/:id/:tab, /settings/:section, ...: see src/utils/appRoute.ts). A path that names no
- * route still gets the shell, so the app can send the user to the default view, but with a 404
- * and noindex. A missing bundle under /assets/ is a plain 404: serving HTML for a stale script
- * hash would hide the error behind a MIME-type failure.
+ * (/projects/:id/:tab, /settings/:section, ...: see src/utils/appRoute.ts) and /accept-invite.
+ * A path that names no route still gets the shell, so the app can send the user to the default
+ * view, but with a 404 and noindex. A missing bundle under /assets/ is a plain 404: serving HTML
+ * for a stale script hash would hide the error behind a MIME-type failure.
  */
 async function serveAsset(request: Request, url: URL, env: Env): Promise<Response> {
   const asset = await env.ASSETS.fetch(request);
   if (asset.status !== 404) return asset;
+  await asset.body?.cancel().catch(() => {});
   if (url.pathname.startsWith('/assets/') || (request.method !== 'GET' && request.method !== 'HEAD') || !wantsHtml(request)) {
     return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   }
-  const shell = await env.ASSETS.fetch(new Request(new URL('/', url), { method: request.method }));
-  if (parseAppPath(url.pathname)) return shell;
+  const isInviteRoute = url.pathname === ACCEPT_INVITE_PATH;
+  const isAppRoute = Boolean(parseAppPath(url.pathname));
+  const shellHeaders = new Headers();
+  if (isAppRoute || isInviteRoute) {
+    const ifNoneMatch = request.headers.get('If-None-Match');
+    if (ifNoneMatch) shellHeaders.set('If-None-Match', ifNoneMatch);
+    const ifModifiedSince = request.headers.get('If-Modified-Since');
+    if (ifModifiedSince) shellHeaders.set('If-Modified-Since', ifModifiedSince);
+  }
+  const shell = await env.ASSETS.fetch(new Request(new URL('/', url), { method: request.method, headers: shellHeaders }));
+  if (isAppRoute) return shell;
   const headers = new Headers(shell.headers);
   headers.set('X-Robots-Tag', 'noindex');
+  if (isInviteRoute) {
+    return new Response(shell.body, { status: shell.status, statusText: shell.statusText, headers });
+  }
   return new Response(shell.body, { status: 404, statusText: 'Not Found', headers });
 }
 
@@ -98,6 +112,7 @@ export default {
             headers: headers
           });
         } else {
+          await markdownResponse.body?.cancel().catch(() => {});
           response = await env.ASSETS.fetch(request);
         }
       } else {
