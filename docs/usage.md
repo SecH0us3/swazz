@@ -507,26 +507,30 @@ Both checks are passive: they read the responses and the session the scan alread
 | --- | --- | --- |
 | A JSON response body: a JWT in any field, or the value of a session-token field (`token`, `access_token`, `session_id`, `sid`, `id_token`, `refresh_token`, …) | ✅ | ✅ for session-token fields |
 | A plain-text body that is just a JWT | ✅ | — |
-| `Set-Cookie` (cookies being cleared with `Max-Age=0` or a past `Expires` are skipped) | ✅ any cookie | ✅ session-like names (`*sess*`, `*token*`, `*sid`, `jwt`, `auth`; never `csrf`/`xsrf`) |
+| `Set-Cookie` (cookies being cleared with `Max-Age=0` or a past `Expires` are skipped) | ✅ any cookie | ✅ session-like names: ending in `session`, `sess`, `sessid`, `sessionid`, `sid`, `token` or `jwt` once `_`/`-`/`.` are dropped (`laravel_session`, `PHPSESSID`, `connect.sid`, `auth_token`), or `auth`. Metadata cookies that only *start* with one (`token_type`, `session_timeout`, `session_state`) and `csrf`/`xsrf` cookies are not |
 | Response headers `Authorization`, `X-Auth-Token`, `X-Access-Token`, `X-Session-Token`, `X-Session-Id`, `X-Refresh-Token` | ✅ | ✅ |
 | The session obtained by `auth_sequence` (global headers and cookies it set) — checked once at scan start | ✅ | ✅ |
 | `global_headers` / `cookies` written in the scan configuration — checked once at scan start | ✅ | — (a static value is your choice, not the API's) |
 
-Only `2xx`/`3xx` responses are read, and a value the request itself carried (the scanner's payload echoed back) is skipped. Each weakness is reported **once per operation and token location**, not once per payload. Results from the scan-start session check have the `SESSION` profile; configuration tokens appear under `CONFIG (scan configuration)`.
+Only `2xx`/`3xx` responses are read, and a value the request itself carried (the scanner's payload echoed back) is skipped: a payload string or number equal to it (or, for tokens of 16+ characters, containing it), a sent header or cookie equal to it once a `Bearer ` scheme is dropped, or one entry of the sent `Cookie` header. A short token is never skipped merely because it occurs inside some sent header (`json` in `Content-Type`). Tokens from `Set-Cookie` and response headers are reported with `source: response_headers`, body tokens with `source: response_body`. Each weakness is reported **once per operation and token location**, not once per payload. Results from the scan-start session check have the `SESSION` profile; configuration tokens appear under `CONFIG (scan-configuration)`.
 
 **What is reported**
 
 | Weakness | Level | CWE | Threshold |
 | --- | --- | --- | --- |
-| JWT without an `exp` claim (or with a non-numeric `exp`) | `warning` | CWE-613 | — |
-| JWT access token whose lifetime is over the limit | `note` | CWE-613 | `exp - iat`, or `exp - now` when `iat` is absent (a lower bound), over `settings.weak_token_max_lifetime_hours` (default **24 h**; negative turns it off). Refresh tokens (by field/cookie name or a `typ`/`token_use` claim containing `refresh`) are exempt. |
+| JWT without an `exp` claim (or with a non-numeric `exp`) | `warning` (`note` for a JWT written in the scan configuration) | CWE-613 | — |
+| JWT access token whose lifetime is over the limit | `note` | CWE-613 | `exp - iat`, or `exp - now` when `iat` is absent (a lower bound), over `settings.weak_token_max_lifetime_hours` (default **24 h**; negative turns it off). Refresh tokens are exempt: by cookie/header name, by any key on the body path containing `refresh` (`{"refresh": {"token": …}}`), by a `typ`/`token_use`/`token_type` claim containing `refresh`, or by a header `typ` of `rt+jwt` / `refresh+jwt`. |
 | Opaque session token that is guessable on its face | `warning` | CWE-331 | estimated entropy (`length × log2(alphabet)`) under **64 bits** — the OWASP Session Management minimum — or, for 8+ characters, under **2.0 bits/char** of Shannon entropy (repetitive values). Values under 4 characters and placeholders (`true`, `deleted`, …) are ignored. |
+
+A JWT written into the scan configuration (`global_headers`/`cookies`) may be old or hand-made, so its findings are `note`s and say "A JWT … in the scan configuration" rather than "The API issued". In SARIF the `swazz/weak-token` rule is tagged with every CWE its results carry (`external/cwe/cwe-613`, `external/cwe/cwe-331`), and each result lists its own in `properties.cweIds`.
 
 The 24-hour default follows the OAuth 2.0 Security BCP (RFC 9700), which asks for short-lived access tokens; identity providers default to 5 minutes – 1 hour, so a token that outlives a working day is worth a look while 1–12 hour tokens are not reported.
 
-**Masking**: evidence never contains a token. It shows the masked form used in the runner logs (first and last two characters, e.g. `ey...Q9`) — and for tokens under 16 characters not even that (`****`) — plus its length, `alg`, `exp`/`iat` and the entropy estimate. Other claims (`sub`, `email`, …) are not copied. The response body of the fuzz result that carried the token is attached to the finding as for every other rule; session-check results carry no body or request headers.
+**Masking**: evidence never contains a token. A JWT is shown in the masked form used in the runner logs (first and last two characters, e.g. `ey...Q9`; `****` under 16 characters) with its length, `alg` (printable characters only, at most 32) and `exp`/`iat`; other claims (`sub`, `email`, …) are not copied. A guessable opaque token shows none of its characters: `**** (opaque, 6 chars, ~36-symbol alphabet)` and the entropy estimate.
 
-**Not covered**: `alg: none` acceptance and signature bypasses (that is `swazz/jwt-tampering`), predictability across several tokens (one sample cannot show it), and missing `aud`/`iss` claims (most first-party APIs omit them legitimately, so the check would be noise).
+The fuzz result that carried a weak token is masked **before it leaves the runner** — so before the dashboard stream (SSE), the run history and every report (JSON, SARIF, HTML, Markdown, JUnit). Each weak token value is replaced in the response body, response headers (`Set-Cookie`, `Authorization`, …), request headers and every analyzer finding of that result by `[REDACTED weak JWT ey...Q9]` or `[REDACTED weak token, 4 chars]`. A JSON body is masked in its parsed form (escapes in the raw bytes cannot hide a token; a numeric session id is replaced whole), and if a token could still be found in the masked body — or the body is nested deeper than 64 levels — the whole body is replaced by a "withheld" notice instead. Masking errs towards over-masking: a short token is replaced wherever it occurs in that result. Session-check results carry no body or request headers.
+
+**Not covered**: tokens judged strong are not masked; nor is a weak token in *later* results — the scan sending the session it was given back in its request headers, or a later response echoing it (those results have no weak-token finding). `alg: none` acceptance and signature bypasses (that is `swazz/jwt-tampering`), predictability across several tokens (one sample cannot show it), and missing `aud`/`iss` claims (most first-party APIs omit them legitimately, so the check would be noise).
 
 ### `swazz/deprecated-api-leak` {#deprecated-api-leak}
 
