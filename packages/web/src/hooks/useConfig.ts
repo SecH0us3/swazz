@@ -78,6 +78,9 @@ export function validateConfig(config: any): void {
         if (s.time_anomaly_threshold_ms !== undefined && typeof s.time_anomaly_threshold_ms !== 'number') {
             throw new Error('settings.time_anomaly_threshold_ms must be a number');
         }
+        if (s.weak_token_max_lifetime_hours !== undefined && typeof s.weak_token_max_lifetime_hours !== 'number') {
+            throw new Error('settings.weak_token_max_lifetime_hours must be a number');
+        }
         if (s.oob_server_url !== undefined && typeof s.oob_server_url !== 'string') {
             throw new Error('settings.oob_server_url must be a string');
         }

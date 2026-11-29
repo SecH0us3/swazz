@@ -290,6 +290,7 @@ describe('useConfig', () => {
             expect(() => validateConfig({ settings: { profiles: 'not an array' } })).toThrow('settings.profiles must be an array');
             expect(() => validateConfig({ settings: { bola_similarity_threshold: 'invalid' } })).toThrow('settings.bola_similarity_threshold must be a number');
             expect(() => validateConfig({ settings: { time_anomaly_threshold_ms: 'invalid' } })).toThrow('settings.time_anomaly_threshold_ms must be a number');
+            expect(() => validateConfig({ settings: { weak_token_max_lifetime_hours: '24' } })).toThrow('settings.weak_token_max_lifetime_hours must be a number');
             expect(() => validateConfig({ settings: { oob_server_url: 123 } })).toThrow('settings.oob_server_url must be a string');
             expect(() => validateConfig({ settings: { debug: 'true' } })).toThrow('settings.debug must be a boolean');
             expect(() => validateConfig({ settings: { data_retention: 123 } })).toThrow('settings.data_retention must be a string');
