@@ -6,6 +6,7 @@
 package oob
 
 import (
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -13,10 +14,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// Protocols an interaction can arrive over.
+// Protocols an interaction can arrive over. ProtocolDNSHTTP is a finding's, not a listener's: a
+// DNS lookup for a token followed by an HTTP request for it.
 const (
-	ProtocolHTTP = "http"
-	ProtocolDNS  = "dns"
+	ProtocolHTTP    = "http"
+	ProtocolDNS     = "dns"
+	ProtocolDNSHTTP = "dns+http"
 )
 
 // MaxInteractionFieldBytes bounds each attacker-influenced field of an Interaction: they are
@@ -53,15 +56,25 @@ func (in Interaction) Clean() Interaction {
 	return in
 }
 
-func cleanField(s string) string {
+func cleanField(s string) string { return cleanCut(s, MaxInteractionFieldBytes) }
+
+func cleanCut(s string, n int) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == unicode.ReplacementChar {
 			return -1
 		}
 		return r
 	}, s)
-	return cutUTF8(s, MaxInteractionFieldBytes)
+	return cutUTF8(s, n)
 }
+
+// MaxRunIDBytes bounds the run ID a callback URL names: it is attacker-controlled, and is only
+// compared and logged.
+const MaxRunIDBytes = 64
+
+// CleanRunID is the run ID a callback path names, cut to MaxRunIDBytes and stripped of control
+// characters, the form a listener passes it on in.
+func CleanRunID(s string) string { return cleanCut(s, MaxRunIDBytes) }
 
 // Sink receives an interaction for a token. runID is the run the callback URL names, or "" when
 // it names none (a DNS name, or a URL without a run). It is called from the listener's
@@ -85,6 +98,23 @@ func ParseToken(s string) (string, bool) {
 		return "", false
 	}
 	return u.String(), true
+}
+
+// tokenLike finds what could be a token, in any case and with or without its dashes.
+var tokenLike = regexp.MustCompile(`(?i)[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}`)
+
+// TokensIn returns, in canonical form, every token written in s in a form ParseToken accepts:
+// either case, dashed or as 32 hex digits. It finds at least every token a listener reads from a
+// path or host name, so a caller that must not reach a token's callback checks with the same
+// parser the listener uses.
+func TokensIn(s string) []string {
+	var out []string
+	for _, m := range tokenLike.FindAllString(s, -1) {
+		if tok, ok := ParseToken(m); ok {
+			out = append(out, tok)
+		}
+	}
+	return out
 }
 
 // TokenLabel is a token as a DNS label: its 32 hex digits, without dashes.

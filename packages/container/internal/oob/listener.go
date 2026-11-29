@@ -11,8 +11,11 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/netutil"
 	"golang.org/x/time/rate"
 )
 
@@ -28,8 +31,9 @@ import (
 //   - A callback counts only for a token the run itself sent and has not yet matched (122 random
 //     bits), and only for that run: forged and replayed callbacks are ignored by the run.
 //   - It keeps no request body, and of the rest only short, cleaned fields (Interaction.Clean).
-//   - Requests are rate limited and time limited: a flood is answered 429 and dropped, it does
-//     not grow memory or reach the run.
+//   - Requests are rate limited and time limited, and at most maxHTTPConns connections are open
+//     at once: a flood is answered 429 and dropped, it does not grow memory or reach the run.
+//     Drops are counted (Dropped), and the run warns that its results may be incomplete.
 // Non-goals: it does not tell the target apart from anything else that acted on the payload (a
 // proxy, a link scanner, a log pipeline); the finding shows the peer address and User-Agent for
 // that. It does not use TLS: put a TLS-terminating proxy in front for an https callback URL.
@@ -48,16 +52,45 @@ type HTTPOptions struct {
 	// RatePerSecond and Burst bound the callbacks accepted; 0 uses the defaults.
 	RatePerSecond float64
 	Burst         int
+	// OnFirstDrop, when set, is called once, the first time a callback is dropped by the rate
+	// limit, so the run can warn that its results may be incomplete.
+	OnFirstDrop func()
 }
 
 const (
 	defaultHTTPRate  = 50
 	defaultHTTPBurst = 200
+	// maxHTTPConns bounds the connections a listener holds open at once: the rate limit counts
+	// requests, and a slow or idle connection costs a goroutine and a descriptor without one.
+	maxHTTPConns = 256
 )
+
+// dropCounter counts callbacks a listener dropped, calling onFirst at the first.
+type dropCounter struct {
+	n       atomic.Int64
+	once    sync.Once
+	onFirst func()
+}
+
+func (d *dropCounter) drop() {
+	d.n.Add(1)
+	if d.onFirst != nil {
+		d.once.Do(d.onFirst)
+	}
+}
+
+type httpHandler struct {
+	limiter *rate.Limiter
+	domain  string
+	sink    Sink
+	dropped dropCounter
+}
 
 // NewHTTPHandler returns the handler of an HTTP OOB listener, passing each callback that names a
 // token to sink.
-func NewHTTPHandler(opts HTTPOptions, sink Sink) http.Handler {
+func NewHTTPHandler(opts HTTPOptions, sink Sink) http.Handler { return newHTTPHandler(opts, sink) }
+
+func newHTTPHandler(opts HTTPOptions, sink Sink) *httpHandler {
 	limit := opts.RatePerSecond
 	if limit <= 0 {
 		limit = defaultHTTPRate
@@ -66,40 +99,43 @@ func NewHTTPHandler(opts HTTPOptions, sink Sink) http.Handler {
 	if burst <= 0 {
 		burst = defaultHTTPBurst
 	}
-	limiter := rate.NewLimiter(rate.Limit(limit), burst)
-	domain := normalizeDomain(opts.DNSDomain)
+	h := &httpHandler{limiter: rate.NewLimiter(rate.Limit(limit), burst), domain: normalizeDomain(opts.DNSDomain), sink: sink}
+	h.dropped.onFirst = opts.OnFirstDrop
+	return h
+}
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("Content-Type", "text/plain; charset=utf-8")
-		h.Set("Cache-Control", "no-store")
-		h.Set("X-Content-Type-Options", "nosniff")
-		if !limiter.Allow() {
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		runID, token, ok := tokenFromPath(r.URL.Path)
-		if !ok && domain != "" {
-			token, ok = tokenFromName(hostOnly(r.Host), domain)
-		}
-		if ok && sink != nil {
-			sink(runID, token, Interaction{
-				Protocol:   ProtocolHTTP,
-				RemoteAddr: r.RemoteAddr,
-				Method:     r.Method,
-				UserAgent:  r.UserAgent(),
-				At:         time.Now(),
-			}.Clean())
-		}
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write([]byte(constantReply))
-		}
-	})
+func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	hdr := w.Header()
+	hdr.Set("Content-Type", "text/plain; charset=utf-8")
+	hdr.Set("Cache-Control", "no-store")
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	if !h.limiter.Allow() {
+		h.dropped.drop()
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	runID, token, ok := tokenFromPath(r.URL.Path)
+	if !ok && h.domain != "" {
+		token, ok = tokenFromName(hostOnly(r.Host), h.domain)
+	}
+	if ok && h.sink != nil {
+		h.sink(runID, token, Interaction{
+			Protocol:   ProtocolHTTP,
+			RemoteAddr: r.RemoteAddr,
+			Method:     r.Method,
+			UserAgent:  r.UserAgent(),
+			At:         time.Now(),
+		}.Clean())
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write([]byte(constantReply))
+	}
 }
 
 // tokenFromPath reads /api/oob/<runId>/<token> or /api/oob/<token>; anything after the token is
-// ignored, since a vulnerable target may append to the URL it was given.
+// ignored, since a vulnerable target may append to the URL it was given. The run ID is cleaned
+// (CleanRunID): it is attacker-controlled and gets logged.
 func tokenFromPath(path string) (runID, token string, ok bool) {
 	i := strings.Index(path, CallbackPathPrefix)
 	if i < 0 {
@@ -108,7 +144,7 @@ func tokenFromPath(path string) (runID, token string, ok bool) {
 	parts := strings.Split(path[i+len(CallbackPathPrefix):], "/")
 	if len(parts) >= 2 {
 		if tok, ok := ParseToken(parts[1]); ok && parts[0] != "" {
-			return parts[0], tok, true
+			return CleanRunID(parts[0]), tok, true
 		}
 	}
 	if tok, ok := ParseToken(parts[0]); ok {
@@ -145,8 +181,10 @@ func hostOnly(hostport string) string {
 
 // HTTPListener is a running HTTP OOB listener.
 type HTTPListener struct {
-	srv *http.Server
-	ln  net.Listener
+	srv     *http.Server
+	ln      net.Listener
+	handler *httpHandler
+	done    chan struct{} // closed when Serve has returned
 }
 
 // ListenHTTP starts an HTTP OOB listener on addr.
@@ -155,17 +193,19 @@ func ListenHTTP(addr string, opts HTTPOptions, sink Sink) (*HTTPListener, error)
 	if err != nil {
 		return nil, err
 	}
+	h := newHTTPHandler(opts, sink)
 	srv := &http.Server{
-		Handler:           NewHTTPHandler(opts, sink),
+		Handler:           h,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8 << 10,
 	}
-	l := &HTTPListener{srv: srv, ln: ln}
+	l := &HTTPListener{srv: srv, ln: ln, handler: h, done: make(chan struct{})}
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		defer close(l.done)
+		if err := srv.Serve(netutil.LimitListener(ln, maxHTTPConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			_ = ln.Close()
 		}
 	}()
@@ -175,9 +215,18 @@ func ListenHTTP(addr string, opts HTTPOptions, sink Sink) (*HTTPListener, error)
 // Addr is the address the listener is bound to.
 func (l *HTTPListener) Addr() net.Addr { return l.ln.Addr() }
 
-// Close stops the listener, waiting briefly for callbacks being answered.
+// Dropped is the number of callbacks the listener dropped at its rate limit.
+func (l *HTTPListener) Dropped() int64 { return l.handler.dropped.n.Load() }
+
+// Close stops the listener: it waits briefly for callbacks being answered, then closes the
+// connections still open, and returns once the server has stopped.
 func (l *HTTPListener) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return l.srv.Shutdown(ctx)
+	err := l.srv.Shutdown(ctx)
+	if err != nil {
+		err = l.srv.Close()
+	}
+	<-l.done
+	return err
 }

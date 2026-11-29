@@ -12,7 +12,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,7 +74,7 @@ func TestHTTPHandler_TokenForms(t *testing.T) {
 	tok := NewToken()
 	cases := []struct {
 		name, method, path, host, wantRun string
-		want                               bool
+		want                              bool
 	}{
 		{"run and token", "GET", "/api/oob/run-1/" + tok, "", "run-1", true},
 		{"token only", "POST", "/api/oob/" + tok, "", "", true},
@@ -126,6 +128,61 @@ func TestHTTPHandler_RateLimited(t *testing.T) {
 	assert.Equal(t, 3, codes[http.StatusOK])
 	assert.Equal(t, 7, codes[http.StatusTooManyRequests])
 	assert.Len(t, rec.got, 3, "a callback over the limit does not reach the run")
+}
+
+func TestHTTPHandler_DropsAreCounted(t *testing.T) {
+	var first atomic.Int32
+	h := newHTTPHandler(HTTPOptions{RatePerSecond: 0.001, Burst: 1, OnFirstDrop: func() { first.Add(1) }}, nil)
+	for range 4 {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/oob/"+NewToken(), nil))
+	}
+	assert.EqualValues(t, 3, h.dropped.n.Load())
+	assert.EqualValues(t, 1, first.Load(), "the first drop is announced once")
+}
+
+func TestHTTPHandler_RunIDCleaned(t *testing.T) {
+	rec := &sinkRec{}
+	h := NewHTTPHandler(HTTPOptions{}, rec.sink)
+	tok := NewToken()
+	run := "evil%1b%5b31m%0d%0a" + strings.Repeat("r", 500)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/oob/"+run+"/"+tok, nil))
+	require.Len(t, rec.runs, 1)
+	assert.LessOrEqual(t, len(rec.runs[0]), MaxRunIDBytes)
+	assert.True(t, strings.HasPrefix(rec.runs[0], "evil[31m"), "control characters are stripped: %q", rec.runs[0])
+}
+
+func TestTokensIn(t *testing.T) {
+	tok := NewToken()
+	label := TokenLabel(tok)
+	for _, s := range []string{
+		"/api/oob/run/" + tok,
+		"/api/oob/run/" + strings.ToUpper(tok),
+		"//api/oob/" + label,
+		strings.ToUpper(label) + ".oob.example",
+		"x?u=" + tok + "&y",
+	} {
+		assert.Equal(t, []string{tok}, TokensIn(s), s)
+	}
+	assert.Empty(t, TokensIn("/api/oob/run/not-a-token"))
+	assert.Empty(t, TokensIn(tok[:35]))
+}
+
+func TestListenHTTP_CloseEndsStalledConnections(t *testing.T) {
+	l, err := ListenHTTP("127.0.0.1:0", HTTPOptions{}, nil)
+	require.NoError(t, err)
+	conn, err := net.Dial("tcp", l.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	// Half a request: the connection is active, and Shutdown alone would wait for it.
+	_, err = conn.Write([]byte("GET /api/oob/x HTTP/1.1\r\nHost: a\r\n"))
+	require.NoError(t, err)
+	time.Sleep(50 * time.Millisecond)
+	start := time.Now()
+	_ = l.Close()
+	assert.Less(t, time.Since(start), 4*time.Second)
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = conn.Read(make([]byte, 1))
+	assert.Error(t, err, "the stalled connection is closed")
 }
 
 func TestListenHTTP_ServesAndCloses(t *testing.T) {
@@ -193,6 +250,14 @@ func TestDNSHandler(t *testing.T) {
 	// Not a token: does not exist, not reported.
 	m = parseReply(t, h.answer(query(t, "www.oob.example.", dnsmessage.TypeA), "p"))
 	assert.Equal(t, dnsmessage.RCodeNameError, m.RCode)
+	assert.Empty(t, m.Answers, "an NXDOMAIN carries no address")
+	m = parseReply(t, h.answer(query(t, "www.oob.example.", dnsmessage.TypeAAAA), "p"))
+	assert.Equal(t, dnsmessage.RCodeNameError, m.RCode)
+	assert.Empty(t, m.Answers)
+	// The zone itself exists and answers with the listener's address.
+	m = parseReply(t, h.answer(query(t, "oob.example.", dnsmessage.TypeA), "p"))
+	assert.Equal(t, dnsmessage.RCodeSuccess, m.RCode)
+	assert.Len(t, m.Answers, 1)
 	// Outside the zone: refused, never resolved elsewhere (not an open resolver).
 	m = parseReply(t, h.answer(query(t, TokenLabel(tok)+".example.com.", dnsmessage.TypeA), "p"))
 	assert.Equal(t, dnsmessage.RCodeRefused, m.RCode)
@@ -218,6 +283,7 @@ func TestDNSHandler_RateLimited(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 2, answered)
+	assert.EqualValues(t, 3, h.dropped.n.Load())
 }
 
 func TestListenDNS_OverUDP(t *testing.T) {

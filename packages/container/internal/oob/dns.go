@@ -48,13 +48,20 @@ type DNSOptions struct {
 	// RatePerSecond and Burst bound the queries answered; 0 uses the defaults.
 	RatePerSecond float64
 	Burst         int
+	// OnFirstDrop, when set, is called once, the first time a query is dropped by the rate limit.
+	OnFirstDrop func()
 }
 
 // DNSListener is a running DNS OOB listener.
 type DNSListener struct {
-	conn net.PacketConn
-	wg   sync.WaitGroup
+	conn    net.PacketConn
+	handler *dnsHandler
+	wg      sync.WaitGroup
 }
+
+// readErrorBackoff is how long the read loop pauses after a read error that is not the socket
+// closing, so a persistent error does not spin it.
+const readErrorBackoff = 50 * time.Millisecond
 
 // ListenDNS starts a DNS OOB listener on the UDP address addr.
 func ListenDNS(addr string, opts DNSOptions, sink Sink) (*DNSListener, error) {
@@ -67,7 +74,7 @@ func ListenDNS(addr string, opts DNSOptions, sink Sink) (*DNSListener, error) {
 		return nil, err
 	}
 	h := newDNSHandler(opts, sink)
-	l := &DNSListener{conn: conn}
+	l := &DNSListener{conn: conn, handler: h}
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
@@ -78,6 +85,7 @@ func ListenDNS(addr string, opts DNSOptions, sink Sink) (*DNSListener, error) {
 				if errors.Is(err, net.ErrClosed) {
 					return
 				}
+				time.Sleep(readErrorBackoff)
 				continue
 			}
 			if reply := h.answer(buf[:n], peer.String()); reply != nil {
@@ -92,6 +100,9 @@ func ListenDNS(addr string, opts DNSOptions, sink Sink) (*DNSListener, error) {
 // Addr is the address the listener is bound to.
 func (l *DNSListener) Addr() net.Addr { return l.conn.LocalAddr() }
 
+// Dropped is the number of queries the listener dropped at its rate limit.
+func (l *DNSListener) Dropped() int64 { return l.handler.dropped.n.Load() }
+
 // Close stops the listener.
 func (l *DNSListener) Close() error {
 	err := l.conn.Close()
@@ -104,6 +115,7 @@ type dnsHandler struct {
 	v4, v6  net.IP
 	limiter *rate.Limiter
 	sink    Sink
+	dropped dropCounter
 }
 
 func newDNSHandler(opts DNSOptions, sink Sink) *dnsHandler {
@@ -116,6 +128,7 @@ func newDNSHandler(opts DNSOptions, sink Sink) *dnsHandler {
 		burst = defaultDNSBurst
 	}
 	h := &dnsHandler{domain: normalizeDomain(opts.Domain), limiter: rate.NewLimiter(rate.Limit(limit), burst), sink: sink}
+	h.dropped.onFirst = opts.OnFirstDrop
 	if v4 := opts.AnswerIPv4.To4(); v4 != nil {
 		h.v4 = v4
 	}
@@ -129,6 +142,7 @@ func newDNSHandler(opts DNSOptions, sink Sink) *dnsHandler {
 // unparsable, or over the rate limit).
 func (h *dnsHandler) answer(packet []byte, peer string) []byte {
 	if !h.limiter.Allow() {
+		h.dropped.drop()
 		return nil
 	}
 	var p dnsmessage.Parser
@@ -158,6 +172,12 @@ func (h *dnsHandler) answer(packet []byte, peer string) []byte {
 			At:         time.Now(),
 		}.Clean())
 	}
+	// A name under the zone that is not a token's (nor the zone itself) does not exist, and an
+	// NXDOMAIN carries no answer. A token's name exists even when there is no address to give, so
+	// a resolver does not cache it as absent.
+	if !isToken && name != h.domain {
+		return h.reply(hdr, &q, dnsmessage.RCodeNameError, nil)
+	}
 	var answer *dnsmessage.Resource
 	hdrRR := dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 0}
 	switch {
@@ -170,13 +190,7 @@ func (h *dnsHandler) answer(packet []byte, peer string) []byte {
 		copy(a.AAAA[:], h.v6)
 		answer = &dnsmessage.Resource{Header: hdrRR, Body: &a}
 	}
-	// A name under the zone that is not a token's (nor the zone itself) does not exist. A token's
-	// name exists even when there is no address to give, so a resolver does not cache it as absent.
-	rcode := dnsmessage.RCodeSuccess
-	if !isToken && name != h.domain {
-		rcode = dnsmessage.RCodeNameError
-	}
-	return h.reply(hdr, &q, rcode, answer)
+	return h.reply(hdr, &q, dnsmessage.RCodeSuccess, answer)
 }
 
 func (h *dnsHandler) reply(query dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RCode, answer *dnsmessage.Resource) []byte {
