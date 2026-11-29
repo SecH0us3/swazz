@@ -528,6 +528,7 @@ func (r *Runner) newGenerator(profile swagger.FuzzingProfile, endpoint string) *
 	gen.RunID = r.config.RunID
 	gen.Endpoint = endpoint
 	gen.OOBStore = r.oobStore
+	gen.OOBDNSDomain = r.oobDNSDomain
 	gen.SSTIStore = r.sstiStore
 	return gen
 }

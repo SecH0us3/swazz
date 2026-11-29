@@ -9,8 +9,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"sync"
-
-	"github.com/google/uuid"
+	"time"
 
 	"swazz-engine/internal/generator/payloads"
 	"swazz-engine/internal/oob"
@@ -49,7 +48,12 @@ type Generator struct {
 	// The boundary strings this generator's payload size cap can carry (BoundaryStringsFitting).
 	boundaryStrings []any
 
+	// oobServerURL is where OOB payloads call back; "" sends none (oobOff).
 	oobServerURL string
+	oobOff       bool
+	// OOBDNSDomain, when set, makes each OOB callback URL's host <token>.<OOBDNSDomain>, so a
+	// lookup of it reaches the run's DNS listener (oob.ListenDNS) even if nothing connects.
+	OOBDNSDomain string
 	Endpoint     string
 	RunID        string
 	// The run's stores for the OOB tokens and SSTI expressions this generator sends. Nil leaves
@@ -85,6 +89,7 @@ func New(dictionaries map[string][]any, profile swagger.FuzzingProfile, settings
 		activeCategories: active,
 		settings:         settings,
 		oobServerURL:     settings.OOBServerURL,
+		oobOff:           !OOBEnabled(settings),
 		mSecHeaderIdxs:   make(map[string]int),
 	}
 	if profile == swagger.ProfileBoundary {
@@ -95,7 +100,18 @@ func New(dictionaries map[string][]any, profile swagger.FuzzingProfile, settings
 	return g
 }
 
+// OOBEnabled reports whether a generator for settings sends OOB payloads: only when they have
+// somewhere to call back to. Without an OOB server they would point at a host nothing listens on
+// (and, as a loopback default once did, at the target's own internal services), and their silence
+// would look like a target that is not vulnerable.
+func OOBEnabled(settings swagger.Settings) bool {
+	return strings.TrimSpace(settings.OOBServerURL) != ""
+}
+
 func (g *Generator) isCategoryEnabled(id string) bool {
+	if id == payloads.CatOOBInteraction && g.oobOff {
+		return false
+	}
 	if g.activeCategories == nil {
 		return true
 	}
@@ -175,64 +191,11 @@ func MinIterationsNeeded(profile swagger.FuzzingProfile, settings swagger.Settin
 		return max
 
 	case swagger.ProfileMalicious:
-		bodyCount := 0
-		var maliciousBody []any
-		if is(payloads.CatMaliciousEncoding) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousEncoding...)
-		}
-		if is(payloads.CatMaliciousSQLi) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousSQLi...)
-		}
-		if is(payloads.CatMaliciousXSS) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousXSS...)
-		}
-		if is(payloads.CatMaliciousPathTraversal) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousPathTraversal...)
-		}
-		if is(payloads.CatOOBInteraction) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousOOB...)
-		}
-		if is(payloads.CatMaliciousCmdi) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousCmdi...)
-		}
-		if is(payloads.CatMaliciousSSTI) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousSSTI...)
-		}
-		if is(payloads.CatMaliciousXXE) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousXXE...)
-		}
-		bodyCount = len(maliciousBody)
-		if is(payloads.CatMaliciousNumbers) && len(payloads.MaliciousNumbers) > bodyCount {
-			bodyCount = len(payloads.MaliciousNumbers)
-		}
-		if is(payloads.CatMaliciousDates) && len(payloads.MaliciousDates) > bodyCount {
-			bodyCount = len(payloads.MaliciousDates)
-		}
-		if is(payloads.CatMaliciousBooleans) && len(payloads.MaliciousBooleans) > bodyCount {
-			bodyCount = len(payloads.MaliciousBooleans)
-		}
-		if is(payloads.CatMaliciousTypeConfusion) && len(payloads.MaliciousTypeConfusion) > bodyCount {
-			bodyCount = len(payloads.MaliciousTypeConfusion)
-		}
-		if is(payloads.CatMaliciousFileUpload) {
-			if n := payloads.MaliciousUploadCount(settings.EnableEICARProbe); n > bodyCount {
-				bodyCount = n
-			}
-		}
-
-		secHeaderCount := 0
-		for _, def := range payloads.SecurityHeaderPayloads {
-			if !is(def.Category) {
-				continue
-			}
-			for _, values := range def.Headers {
-				if len(values) > secHeaderCount {
-					secHeaderCount = len(values)
-				}
-			}
-		}
-
-		return bodyCount + secHeaderCount
+		// Counted as the generator counts its iterations, from the same lists: a planner that
+		// counted fewer stopped before the security-header iterations (i >= BodyIterations) and
+		// before the string categories it did not count.
+		g := &Generator{profile: profile, activeCategories: active, settings: settings, oobOff: !OOBEnabled(settings)}
+		return g.countBodyIterations() + g.SecurityHeaderIterations()
 	default:
 		return 0
 	}
@@ -390,22 +353,8 @@ func (g *Generator) GenerateSecurityHeaders() map[string]string {
 			idx := g.mSecHeaderIdxs[headerName]
 			val := values[idx%len(values)]
 
-			if strings.Contains(val, "{{OOB_URL}}") {
-				u := uuid.New().String()
-				url := g.oobURL(u)
-
-				var endpoint string
-				if g.Endpoint != "" {
-					endpoint = g.Endpoint + " (Header: " + headerName + ")"
-				} else {
-					endpoint = "Header: " + headerName
-				}
-				g.registerOOBLocked(u, &oob.OOBContext{
-					SessionID: g.RunID,
-					Endpoint:  endpoint,
-					Payload:   val,
-				})
-				val = strings.ReplaceAll(val, "{{OOB_URL}}", url)
+			if strings.Contains(val, oobPlaceholder) {
+				val = g.expandOOBLocked(val, "header "+headerName)
 			}
 
 			headers[headerName] = val
@@ -417,6 +366,27 @@ func (g *Generator) GenerateSecurityHeaders() map[string]string {
 		return nil
 	}
 	return headers
+}
+
+// oobPlaceholder is where a payload template takes its OOB callback URL.
+const oobPlaceholder = "{{OOB_URL}}"
+
+// expandOOBLocked returns template with its OOB placeholder replaced by a new token's callback
+// URL, registering the token for the request it goes in, sent as param. The caller holds g.mu.
+func (g *Generator) expandOOBLocked(template, param string) string {
+	token := oob.NewToken()
+	endpoint := g.Endpoint
+	if endpoint == "" {
+		endpoint = "Generated by Fuzzer"
+	}
+	g.registerOOBLocked(token, &oob.OOBContext{
+		SessionID: g.RunID,
+		Endpoint:  endpoint,
+		Param:     param,
+		Payload:   template,
+		SentAt:    time.Now(),
+	})
+	return strings.ReplaceAll(template, oobPlaceholder, g.oobURL(token))
 }
 
 // registerOOBLocked registers an OOB token in the run's store and records it for TakeOOBTokens.

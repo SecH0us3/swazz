@@ -124,6 +124,7 @@ func runCLIErr(args []string) error {
 	wafPatchOutput := flags.String("waf-patch-output", "", "Path to save generated WAF virtual patch rules")
 	noAutoChain := flags.Bool("no-auto-chain", false, "Disable automatic request chaining DAG and live ID pooling (overrides settings.enable_auto_chaining)")
 	enableEICAR := flags.Bool("enable-eicar", false, "Enable EICAR antivirus test probe during file upload fuzzing (triggers AV/EDR alerts on targets)")
+	oobF := registerOOBFlags(flags)
 
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -142,7 +143,9 @@ func runCLIErr(args []string) error {
 	}
 
 	allowPrivateExplicit := false
+	setFlags := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
 		if f.Name == "allow-private-ips" {
 			allowPrivateExplicit = true
 		}
@@ -234,6 +237,11 @@ func runCLIErr(args []string) error {
 		log.Fatalf("Failed to build runner config: %v", err)
 	}
 
+	oobListener, err := oobF.prepare(runCfg, setFlags)
+	if err != nil {
+		return err
+	}
+
 	if *mcpListTools {
 		return listMCPTools(runCfg)
 	}
@@ -242,6 +250,12 @@ func runCLIErr(args []string) error {
 	client := &http.Client{Timeout: time.Duration(runCfg.Settings.TimeoutMs) * time.Millisecond}
 	r := runner.New(runCfg, client, gate)
 	defer r.Close()
+	if oobListener != nil {
+		if err := oobListener.start(r, runCfg.RunID); err != nil {
+			return err
+		}
+		defer oobListener.close()
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

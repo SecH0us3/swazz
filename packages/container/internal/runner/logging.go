@@ -512,6 +512,11 @@ func (r *Runner) logStartupSummary(profiles []swagger.FuzzingProfile) {
 	if len(modules) > 0 {
 		r.logInfo("🛡️  Active Modules:       %s", strings.Join(modules, ", "))
 	}
+	if status, ok := r.oobStatus(); ok {
+		r.logInfo("🛰️  %s", status)
+	} else {
+		r.logWarn("[OOB] %s", status)
+	}
 	if r.config.Settings.Checkpoint != nil {
 		r.logInfo("🔄 Resuming Checkpoint:  Profile=%s | Endpoint=%s | Iteration=%d",
 			r.config.Settings.Checkpoint.Profile, r.config.Settings.Checkpoint.Endpoint, r.config.Settings.Checkpoint.Iteration)
@@ -550,7 +555,8 @@ func (r *Runner) logCompletionSummary(stats swagger.RunStats) {
 
 	r.resultsMu.Lock()
 	resultsCount := len(r.allResults)
-	findingsCount := 0
+	// OOB findings come from callbacks, not from results the run keeps.
+	findingsCount := int(r.oobConfirmed.Load())
 	for _, res := range r.allResults {
 		findingsCount += len(res.AnalyzerFindings)
 	}
@@ -574,6 +580,11 @@ func (r *Runner) logCompletionSummary(stats swagger.RunStats) {
 		r.logInfo("🚨 Security Findings:   %d active analyzer finding(s) discovered across %d result(s)", findingsCount+droppedFindings, resultsCount)
 	} else {
 		r.logInfo("✨ Security Findings:   Clean scan (0 analyzer findings)")
+	}
+	if status, ok := r.oobStatus(); !ok {
+		r.logWarn("[OOB] %s", status)
+	} else if r.oobCategoryRequested() {
+		r.logInfo("🛰️  OOB Callbacks:       %d confirmed", r.oobConfirmed.Load())
 	}
 	r.logInfo("════════════════════════════════════════════════════════════════")
 }

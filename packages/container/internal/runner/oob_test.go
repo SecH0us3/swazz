@@ -9,14 +9,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+	"swazz-engine/internal/generator/payloads"
 	"swazz-engine/internal/oob"
 	"swazz-engine/internal/swagger"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHandleOOBTrigger(t *testing.T) {
@@ -57,15 +62,15 @@ func TestHandleOOBTrigger(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, EventResult, ev.Type)
 
-		res, ok := ev.Data.(*swagger.FuzzResultSSE)
+		res, ok := ev.Data.(*swagger.FuzzResult)
 		assert.True(t, ok)
 		assert.Equal(t, "POST", res.Method)
 		assert.Equal(t, "/api/user", res.ResolvedPath)
 		assert.Equal(t, "/api/user", res.Endpoint)
 		assert.Equal(t, "oob-"+uuid, res.ID)
 
-		// The SSE object in the event contains payload preview and finding flags
-		assert.Contains(t, res.PayloadPreview, "oob-test-uuid-999")
+		// A plain result, as every other: the agent makes its wire form, with the payload preview.
+		assert.Contains(t, ToSSE(res).PayloadPreview, "oob-test-uuid-999")
 	case <-time.After(2 * time.Second):
 		t.Fatal("Timeout waiting for OOB event")
 	}
@@ -107,7 +112,7 @@ func TestHandleOOBTrigger_MissingRequest(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, EventResult, ev.Type)
 
-		res, ok := ev.Data.(*swagger.FuzzResultSSE)
+		res, ok := ev.Data.(*swagger.FuzzResult)
 		assert.True(t, ok)
 		assert.Equal(t, "GET", res.Method)
 		assert.Equal(t, "/api/status", res.ResolvedPath)
@@ -223,4 +228,120 @@ func TestAnnounceOOBHandOver(t *testing.T) {
 	r.announceOOBHandOver()
 	types, _ := runEvents(t, sub)
 	assert.Equal(t, []string{EventOOBPending}, types)
+}
+
+// The engine never follows a redirect to one of its own OOB callback URLs: the callback would be
+// its own request, reported as the target's SSRF.
+func TestOOBRedirectGuard(t *testing.T) {
+	var hits atomic.Int32
+	cb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	defer cb.Close()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("followed")) }))
+	defer other.Close()
+	var next atomic.Value
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, next.Load().(string), http.StatusFound)
+	}))
+	defer target.Close()
+
+	r := New(&swagger.Config{Settings: swagger.Settings{OOBServerURL: cb.URL}, Security: swagger.SecurityConfig{AllowPrivateIPs: true}}, nil)
+	defer r.Close()
+	r.UseOOBListener("oob.example")
+	tok := oob.NewToken()
+	r.oobStore.RegisterUUID(tok, &oob.OOBContext{Endpoint: "GET /r"})
+
+	for _, to := range []string{
+		cb.URL + "/api/oob/run/" + tok,                     // the run's OOB server
+		other.URL + "/elsewhere?u=" + tok,                  // a pending token, whatever the host
+		"http://" + oob.TokenLabel(tok) + ".OOB.example/x", // the run's DNS zone
+	} {
+		next.Store(to)
+		resp, err := r.client.Get(target.URL)
+		require.NoError(t, err, to)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusFound, resp.StatusCode, "followed a redirect to %s", to)
+	}
+	assert.Zero(t, hits.Load(), "the engine requested its own callback URL")
+
+	// Any other redirect is still followed.
+	next.Store(other.URL + "/fine")
+	resp, err := r.client.Get(target.URL)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+// The finding names the parameter, says what the payload shows, and shows who called back.
+func TestHandleOOBInteraction_Finding(t *testing.T) {
+	r := New(&swagger.Config{RunID: "run"}, nil)
+	defer r.Close()
+	events := r.Subscribe()
+	defer r.Unsubscribe(events)
+
+	cases := []struct {
+		payload string
+		in      oob.Interaction
+		cwe     string
+		want    []string
+	}{
+		{"{{OOB_URL}}", oob.Interaction{Protocol: oob.ProtocolHTTP, RemoteAddr: "198.51.100.7:4431", Method: "GET", UserAgent: "python-requests/2.31"},
+			"CWE-918", []string{"server-side request forgery", "made an HTTP request", "source=198.51.100.7:4431", `user-agent="python-requests/2.31"`, "delay="}},
+		{"curl {{OOB_URL}}", oob.Interaction{Protocol: oob.ProtocolHTTP, UserAgent: "curl/8.5"}, "CWE-78", []string{"command injection"}},
+		{"<script src=\"{{OOB_URL}}\"></script>", oob.Interaction{}, "CWE-79", []string{"cross-site scripting"}},
+		{`<!DOCTYPE r [<!ENTITY % x SYSTEM "{{OOB_URL}}"> %x;]>`, oob.Interaction{}, "CWE-611", []string{"XML external entity"}},
+		{"{{OOB_URL}}", oob.Interaction{Protocol: oob.ProtocolDNS, QName: "abc.oob.example", QType: "A"}, "CWE-918", []string{"resolved the host name", "protocol=dns", "query=abc.oob.example A"}},
+	}
+	for _, c := range cases {
+		tok := oob.NewToken()
+		r.oobStore.RegisterUUID(tok, &oob.OOBContext{Endpoint: "POST /hook", Param: "field webhook", Payload: c.payload, SentAt: time.Now().Add(-1500 * time.Millisecond)})
+		c.in.At = time.Now()
+		// The token comes back in another case or form (a DNS label): it is still matched.
+		r.HandleOOBInteraction(strings.ToUpper(oob.TokenLabel(tok)), c.in)
+		ev := <-events
+		res := ev.Data.(*swagger.FuzzResult)
+		require.Len(t, res.AnalyzerFindings, 1)
+		f := res.AnalyzerFindings[0]
+		assert.Equal(t, "swazz/oob-interaction", f.RuleID)
+		assert.Contains(t, f.CWEIDs, c.cwe)
+		assert.Contains(t, f.Message, "POST /hook (field webhook)")
+		for _, w := range c.want {
+			assert.Contains(t, f.Message+" "+f.Evidence, w)
+		}
+		// A second callback for the token, or a forged one, adds nothing.
+		r.HandleOOBInteraction(tok, c.in)
+		r.HandleOOBInteraction(oob.NewToken(), c.in)
+		select {
+		case ev := <-events:
+			t.Fatalf("unexpected event %v", ev.Type)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	assert.Equal(t, int64(len(cases)), r.OOBConfirmed())
+}
+
+// A parameterless endpoint gets its security-header iterations (Referer, X-Forwarded-For with an
+// OOB URL, CORS Origin, Host, ...): the planner once planned fewer iterations than the generator
+// counts body ones, so the header iterations (i >= BodyIterations) never came.
+func TestSecurityHeaders_SentOnParameterlessEndpoint(t *testing.T) {
+	var withReferer atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.Header.Get("Referer"), "/api/oob/") {
+			withReferer.Add(1)
+		}
+	}))
+	defer srv.Close()
+	cfg := &swagger.Config{
+		BaseURL:   srv.URL,
+		Security:  swagger.SecurityConfig{AllowPrivateIPs: true},
+		Endpoints: []swagger.EndpointConfig{{Method: "GET", Path: "/ping"}},
+		Settings: swagger.Settings{
+			OOBServerURL: "https://oob.example", Concurrency: 2, TimeoutMs: 5000,
+			Profiles:          []swagger.FuzzingProfile{swagger.ProfileMalicious},
+			PayloadCategories: map[swagger.FuzzingProfile][]string{swagger.ProfileMalicious: {payloads.CatOOBInteraction}},
+		},
+	}
+	r := New(cfg, srv.Client())
+	require.NoError(t, r.Start(context.Background()))
+	r.Close()
+	assert.Positive(t, withReferer.Load(), "no security-header iteration reached the endpoint")
 }

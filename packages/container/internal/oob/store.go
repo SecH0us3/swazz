@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"swazz-engine/internal/boundedmap"
@@ -24,8 +25,12 @@ const DefaultMaxEntries = 50_000
 type OOBContext struct {
 	SessionID string
 	Endpoint  string
-	Payload   any
-	Request   *swagger.RequestLog
+	// Param names where the token was sent: a body or query field, a header, or an upload.
+	Param   string
+	Payload any
+	Request *swagger.RequestLog
+	// SentAt is when the token was made, to show how long the callback took.
+	SentAt time.Time
 }
 
 // PendingToken is a token still waiting for its callback when the run ends, handed to the
@@ -100,6 +105,17 @@ func (s *Store) UpdateRequest(uuid string, req *swagger.RequestLog) {
 	}
 }
 
+// Has reports whether uuid is a token still waiting for its callback.
+func (s *Store) Has(uuid string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.m.Get(uuid)
+	return ok
+}
+
 func (s *Store) GetAndRemoveUUID(uuid string) (*OOBContext, bool) {
 	if s == nil {
 		return nil, false
@@ -155,12 +171,23 @@ func (s *Store) TakePending(n int) []PendingToken {
 	for _, t := range all {
 		out = append(out, PendingToken{
 			UUID:     t.uuid,
-			Endpoint: cutUTF8(t.ctx.Endpoint, MaxPendingFieldBytes),
+			Endpoint: cutUTF8(endpointWithParam(t.ctx), MaxPendingFieldBytes),
 			Payload:  cutUTF8(payloadText(t.ctx.Payload), MaxPendingFieldBytes),
 		})
 	}
 	return out
 }
+
+// endpointWithParam is a token's endpoint, naming where in the request it was sent when known.
+func endpointWithParam(ctx *OOBContext) string {
+	if ctx.Param == "" {
+		return ctx.Endpoint
+	}
+	return ctx.Endpoint + " (" + ctx.Param + ")"
+}
+
+// EndpointWithParam is ctx's endpoint and, when known, where in the request its token was sent.
+func (ctx *OOBContext) EndpointWithParam() string { return endpointWithParam(ctx) }
 
 // payloadText is a payload as text. A string payload, the usual case, is used as is; anything
 // else is formatted, up to a bound past which the cut drops it anyway.

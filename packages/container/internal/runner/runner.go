@@ -197,6 +197,15 @@ type Runner struct {
 	sstiStore *sstistore.Store
 	// handOverOOB: the run's unanswered OOB tokens go to the coordinator when it ends (oob.go).
 	handOverOOB atomic.Bool
+	// oobReceiver: something delivers this run's OOB callbacks to it (the coordinator, or the
+	// CLI's own listener). Without it, callbacks to the OOB server are never seen (oob.go).
+	oobReceiver atomic.Bool
+	// oobDNSDomain is the zone of the run's DNS listener, if any (UseOOBListener).
+	oobDNSDomain string
+	// oobWait is how long the run waits for late callbacks after its last request (SetOOBWait).
+	oobWait atomic.Int64
+	// oobConfirmed counts the callbacks the run has reported.
+	oobConfirmed atomic.Int64
 
 	mcpClient      mcp.Client
 	mcpMutex       sync.Mutex
@@ -278,6 +287,12 @@ func New(config *swagger.Config, client *http.Client, gates ...license.Gate) *Ru
 		regexCache:     make(map[string]*regexp.Regexp),
 		mcpRateLimiter: mcp.NewRateLimiter(100, 50),
 	}
+	r.oobWait.Store(int64(DefaultOOBWait))
+	// The engine itself must never request an OOB callback URL: following a target's redirect to
+	// one (an open redirect) would report the scanner's own request as the target's.
+	guarded := *r.client
+	guarded.CheckRedirect = r.oobRedirectGuard(guarded.CheckRedirect)
+	r.client = &guarded
 	r.oobStore.OnFirstDrop(func() {
 		r.logWarn("[OOB] The run has more pending OOB tokens than it keeps (%d); the oldest are dropped, and their callbacks will not be reported", oob.DefaultMaxEntries)
 	})
@@ -495,13 +510,14 @@ func (r *Runner) Start(ctx context.Context) error {
 
 	r.rateLimitPhase(runCtx)
 
-	// Wait a brief grace period for any late OOB network interactions to complete
-	if !r.stopped() && r.oobStore.Size() > 0 {
+	// Wait a grace period for late OOB callbacks (a queue worker, a delayed job). Only a run whose
+	// callbacks reach it has anything to wait for.
+	if wait := time.Duration(r.oobWait.Load()); !r.stopped() && r.oobStore.Size() > 0 && r.oobReceiver.Load() && wait > 0 {
 		r.announceOOBHandOver()
-		logger.Info("Waiting a 5-second grace period for pending OOB interactions...")
+		logger.Info("[OOB] Waiting %s for pending OOB interactions (%d token(s) unanswered)...", wait, r.oobStore.Size())
 		select {
 		case <-runCtx.Done():
-		case <-time.After(5 * time.Second):
+		case <-time.After(wait):
 		}
 	}
 

@@ -89,3 +89,19 @@ func TestCollector_BoundsFindingsPerDefect(t *testing.T) {
 		t.Errorf("kept %v, want the first ones %v", kept, want)
 	}
 }
+
+// An OOB callback result reaches the reports as its OOB finding, and only that: it has no
+// response, so its status 0 is not also a network error. A real network error still is one.
+func TestCollector_OOBCallbackResult(t *testing.T) {
+	col := New(nil).NewCollector()
+	col.Add(&swagger.FuzzResult{ID: "oob-t", Method: "GET", Endpoint: "/blind", Status: 0,
+		AnalyzerFindings: []swagger.AnalysisFinding{{RuleID: "swazz/oob-interaction", Level: "error", CWEIDs: []string{"CWE-918"}}}})
+	col.Add(&swagger.FuzzResult{ID: "net", Method: "GET", Endpoint: "/down", Status: 0, Error: "dial tcp: connection refused"})
+	var rules []string
+	for _, f := range col.Findings() {
+		rules = append(rules, f.RuleID)
+	}
+	if !reflect.DeepEqual(rules, []string{"swazz/oob-interaction", "swazz/network-error"}) {
+		t.Fatalf("findings %v", rules)
+	}
+}

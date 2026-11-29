@@ -26,7 +26,8 @@ func OWASPCategories(ruleID string) []string {
 	case "swazz/no-rate-limit", "swazz/rate-limit-active", "swazz/response-size-anomaly", "swazz/unvalidated-file-upload":
 		return []string{"A06:2025 Insecure Design"}
 	case "swazz/oob-interaction":
-		return []string{"A08:2025 Software or Data Integrity Failures"}
+		// OWASP Top 10 2025 folds SSRF into Broken Access Control.
+		return []string{"A01:2025 Broken Access Control"}
 	case "swazz/cors-misconfig", "swazz/csp-missing", "swazz/csp-unsafe-directive",
 		"swazz/hsts-missing", "swazz/hsts-insecure",
 		"swazz/x-frame-options-missing", "swazz/x-frame-options-insecure",

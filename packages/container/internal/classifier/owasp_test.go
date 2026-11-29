@@ -26,7 +26,7 @@ func TestOWASPCategories(t *testing.T) {
 		{"swazz/no-rate-limit", []string{"A06:2025 Insecure Design"}},
 		{"swazz/rate-limit-active", []string{"A06:2025 Insecure Design"}},
 		{"swazz/response-size-anomaly", []string{"A06:2025 Insecure Design"}},
-		{"swazz/oob-interaction", []string{"A08:2025 Software or Data Integrity Failures"}},
+		{"swazz/oob-interaction", []string{"A01:2025 Broken Access Control"}},
 		{"swazz/cors-misconfig", []string{"A02:2025 Security Misconfiguration"}},
 		{"swazz/csp-missing", []string{"A02:2025 Security Misconfiguration"}},
 		{"swazz/csp-unsafe-directive", []string{"A02:2025 Security Misconfiguration"}},
