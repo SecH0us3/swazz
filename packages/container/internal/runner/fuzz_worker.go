@@ -66,7 +66,7 @@ func (r *Runner) fuzzEndpoint(
 			break
 		}
 
-		isSecHeaderIter := isSecurityHeaderIteration(gen, profile, i)
+		isSecHeaderIter := isSecurityHeaderIteration(gen, profile, &endpoint, i)
 		pinIter := shouldPinBulkIteration(i, isSecHeaderIter)
 		var sac map[string]sacrificialVal
 		if pinIter && !deferDeletePin {
@@ -481,11 +481,13 @@ func (r *Runner) buildFuzzIterationPinned(
 
 // isSecurityHeaderIteration reports whether iteration i should use a safe
 // body payload and inject security-test headers instead of fuzzing the body.
-func isSecurityHeaderIteration(gen *generator.Generator, profile swagger.FuzzingProfile, i int) bool {
+// Every iteration of an endpoint without fields is one (calcEffectiveIterations
+// plans only those for it).
+func isSecurityHeaderIteration(gen *generator.Generator, profile swagger.FuzzingProfile, endpoint *swagger.EndpointConfig, i int) bool {
 	if profile != swagger.ProfileMalicious {
 		return false
 	}
-	return i >= gen.BodyIterations()
+	return !hasFields(endpoint) || i >= gen.BodyIterations()
 }
 
 // commas is how many separators a JSON object or array of n entries has.

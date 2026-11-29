@@ -140,6 +140,25 @@ func maxInt(nums ...int) int {
 	return m
 }
 
+// plannerGenerator is a generator that only counts iterations, as New would set it up.
+func plannerGenerator(profile swagger.FuzzingProfile, settings swagger.Settings) *Generator {
+	var active map[string]bool
+	if ids, ok := settings.PayloadCategories[profile]; ok && len(ids) > 0 {
+		active = make(map[string]bool, len(ids))
+		for _, id := range ids {
+			active[id] = true
+		}
+	}
+	return &Generator{profile: profile, activeCategories: active, settings: settings, oobOff: !OOBEnabled(settings)}
+}
+
+// MinSecurityHeaderIterations is the number of security-header iterations a MALICIOUS scan of
+// an endpoint needs (Generator.SecurityHeaderIterations), 0 for other profiles. An endpoint with
+// no fields needs only these: its body iterations would all send the same empty request.
+func MinSecurityHeaderIterations(profile swagger.FuzzingProfile, settings swagger.Settings) int {
+	return plannerGenerator(profile, settings).SecurityHeaderIterations()
+}
+
 // MinIterationsNeeded returns the minimum iterations required to cover all active payloads in a profile.
 func MinIterationsNeeded(profile swagger.FuzzingProfile, settings swagger.Settings) int {
 	var active map[string]bool
@@ -194,7 +213,7 @@ func MinIterationsNeeded(profile swagger.FuzzingProfile, settings swagger.Settin
 		// Counted as the generator counts its iterations, from the same lists: a planner that
 		// counted fewer stopped before the security-header iterations (i >= BodyIterations) and
 		// before the string categories it did not count.
-		g := &Generator{profile: profile, activeCategories: active, settings: settings, oobOff: !OOBEnabled(settings)}
+		g := plannerGenerator(profile, settings)
 		return g.countBodyIterations() + g.SecurityHeaderIterations()
 	default:
 		return 0
@@ -342,15 +361,21 @@ func (g *Generator) GenerateSecurityHeaders() map[string]string {
 	}
 
 	headers := make(map[string]string, 16)
+	// Two categories can fuzz one header (X-Forwarded-For: IP spoofing and OOB). The earlier one
+	// sends its values first, and the later one takes the header once the earlier has sent them
+	// all (SecurityHeaderIterations counts both), so neither overwrites the other's. fresh says
+	// whether the header's value in this call is one its category had not sent yet.
+	fresh := make(map[string]bool, 16)
 	for _, def := range payloads.SecurityHeaderPayloads {
 		if !g.isCategoryEnabled(def.Category) {
 			continue
 		}
 		for headerName, values := range def.Headers {
-			if len(values) == 0 {
+			if len(values) == 0 || fresh[headerName] {
 				continue
 			}
-			idx := g.mSecHeaderIdxs[headerName]
+			key := def.Category + "\x00" + headerName
+			idx := g.mSecHeaderIdxs[key]
 			val := values[idx%len(values)]
 
 			if strings.Contains(val, oobPlaceholder) {
@@ -358,7 +383,8 @@ func (g *Generator) GenerateSecurityHeaders() map[string]string {
 			}
 
 			headers[headerName] = val
-			g.mSecHeaderIdxs[headerName] = idx + 1
+			fresh[headerName] = idx < len(values)
+			g.mSecHeaderIdxs[key] = idx + 1
 		}
 	}
 
@@ -477,16 +503,18 @@ func (g *Generator) SecurityHeaderIterations() int {
 	if g.profile != swagger.ProfileMalicious {
 		return 0
 	}
+	// A header two categories fuzz needs the values of both, one after the other
+	// (GenerateSecurityHeaders).
+	perHeader := make(map[string]int, 16)
 	secHeaderCount := 0
 	is := g.isCategoryEnabled
 	for _, def := range payloads.SecurityHeaderPayloads {
 		if !is(def.Category) {
 			continue
 		}
-		for _, values := range def.Headers {
-			if len(values) > secHeaderCount {
-				secHeaderCount = len(values)
-			}
+		for name, values := range def.Headers {
+			perHeader[name] += len(values)
+			secHeaderCount = max(secHeaderCount, perHeader[name])
 		}
 	}
 	return secHeaderCount
