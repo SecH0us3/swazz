@@ -23,6 +23,8 @@ describe('UserSettings Component', () => {
             return { ok: true, json: async () => ({}) };
         });
         global.fetch = mockFetch;
+        // the open section lives in the store (and the URL) and would carry over between tests
+        useAppStore.setState({ userSettingsSection: 'account' });
         localStorage.clear();
         localStorage.setItem('swazz_token', 'fake-jwt-token');
 
@@ -305,5 +307,14 @@ describe('UserSettings Component', () => {
         expect(sectionDocs()).toHaveAttribute('href', 'https://sech0us3.github.io/swazz/usage.html#account-deletion');
 
         expect(screen.getByRole('link', { name: /Report an issue/i })).toHaveAttribute('href', 'https://github.com/SecH0us3/swazz/issues');
+    });
+
+    it('opens the section the store names (a deep link) and writes clicks back to it', () => {
+        useAppStore.setState({ userSettingsSection: 'mcp' });
+        render(<UserSettings />);
+        expect(screen.getByRole('button', { name: /MCP Integration/i })).toHaveClass('active');
+
+        fireEvent.click(screen.getByRole('button', { name: /Danger Zone/i }));
+        expect(useAppStore.getState().userSettingsSection).toBe('danger');
     });
 });

@@ -4,7 +4,21 @@
   "main": "worker.ts",
   "assets": {
     "directory": "./dist",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    // Everything except hashed bundles and static landing media/downloads runs the Worker first,
+    // so every HTML response (the app shell at / and at client-side routes /projects/:id/:tab,
+    // /settings/:section, /accept-invite, ...) gets the security headers from worker.ts, and
+    // /api/* and /health reach the proxy also on browser navigations (the OAuth login starts with
+    // one). The Worker serves index.html for dashboard routes itself (worker.ts); a miss under
+    // /assets/ falls through to it and gets a 404, never the app shell.
+    "run_worker_first": [
+      "/*",
+      "!/assets/*",
+      "!/screenshots/*",
+      "!/swazz_demo.webm",
+      "!/favicon.svg",
+      "!/swazz-extension.zip"
+    ]
   },
   "vars": {
     "API_URL": "https://your-gcp-backend-url.com"

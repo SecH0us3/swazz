@@ -134,16 +134,10 @@ test.describe('User Settings and Profile Management E2E Test', () => {
     await page.reload();
     await expect(page.locator('.app-layout')).toBeVisible({ timeout: TIMEOUTS.LOAD });
 
-    // Open Project Settings again
-    const moreSettingsBtn2 = page.locator('button:has-text("More Project Settings")');
-    await expect(moreSettingsBtn2).toBeVisible();
-    await moreSettingsBtn2.click();
+    // The reload keeps Project Settings → Active Runners open: the URL names the section
+    await expect(page).toHaveURL(/\/projects\/[A-Za-z0-9_-]+\/settings\/runners$/);
     await expect(settingsHeader).toBeVisible();
-
-    // Click Active Runners tab again
-    const activeRunnersTab2 = page.locator('button.tab-bar-btn:has-text("Active Runners")');
-    await expect(activeRunnersTab2).toBeVisible();
-    await activeRunnersTab2.click();
+    await expect(page.locator('button.tab-bar-btn.active:has-text("Active Runners")')).toBeVisible();
 
     // Verify the saved key is still in the input field
     const reloadedPubKeyInput = page.locator('input[placeholder*="Enter hex-encoded public key"]');

@@ -170,6 +170,25 @@ describe('useFuzzSession hook', () => {
         expect(mockShowToast).toHaveBeenCalledWith(expect.stringContaining('Scan complete'), 'success');
     });
 
+    // The reconnect runs in the background on load: a deep link to another tab must stay where it is.
+    it('reconnecting to an active scan does not switch the tab', async () => {
+        useAppStore.setState({ activeTab: 'history' });
+        const { result } = renderHook(() => useFuzzSession({
+            config: initialConfig,
+            updateConfig: mockUpdateConfig,
+            start: mockStart,
+            connectToExisting: mockConnectToExisting,
+            saveRun: mockSaveRun,
+            getDb: mockGetDb,
+            showToast: mockShowToast,
+        }));
+        await act(async () => {
+            await result.current.handleConnectToExisting('run-bg', Date.now() - 5000, 'https://api.example.com', 'manual', 'running');
+        });
+        expect(mockConnectToExisting).toHaveBeenCalled();
+        expect(useAppStore.getState().activeTab).toBe('history');
+    });
+
     // History shows a failed scan as failed, with its reason, instead of as never finished.
     it('keeps the reason with a run that failed', async () => {
         mockConnectToExisting.mockImplementation(async (_runId: string, _onResult: any, _onComplete: any, onError: (m: string) => void) => {

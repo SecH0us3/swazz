@@ -4,33 +4,21 @@
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
 import React, { useState, useEffect, useRef } from 'react';
-import { useAppStore } from '../store/appStore.js';
+import type { Project } from '../types.js';
+import { useAppStore, selectProjectPatch } from '../store/appStore.js';
+import { useProjectList } from '../hooks/useProjectList.js';
 import { fetchProjects, createProject } from '../services/projectService.js';
 import { useToast } from '../hooks/useToast.js';
 import { DOCS } from '../utils/docsLinks.js';
 import { ExternalLinkIcon } from './Shared/DocsLink.js';
 
-interface Project {
-    id: string;
-    name: string;
-    description: string;
-}
 
-export function ProjectSelector() {
+export function ProjectSelector({ token }: { token?: string | null }) {
     const projects = useAppStore(state => state.projects);
     const setProjects = (projs: Project[]) => useAppStore.setState({ projects: projs });
     const activeProject = useAppStore(state => state.activeProject);
     const setActiveProject = (p: Project | null) => {
-        useAppStore.setState({
-            activeProject: p,
-            loadedRunId: null,
-            liveRunId: null,
-            historyStats: null,
-            stats: null,
-            liveCount: 0,
-            selectedResult: null,
-            heatmapFilter: null,
-        });
+        useAppStore.setState(selectProjectPatch(p));
     };
     const [isOpen, setIsOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
@@ -50,16 +38,8 @@ export function ProjectSelector() {
         }
     };
 
-    useEffect(() => {
-        fetchProjects()
-            .then(projs => {
-                setProjects(projs);
-                if (projs.length > 0 && !activeProject) {
-                    useAppStore.setState({ activeProject: projs[0] });
-                }
-            })
-            .catch(() => {});
-    }, []);
+    // Reads the project list and settles the active project (URL, last used, first); see the hook.
+    useProjectList(token);
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
@@ -173,7 +153,7 @@ export function ProjectSelector() {
                         style={{ padding: '8px 12px', background: 'transparent', border: 'none', textAlign: 'left', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', gap: '8px', alignItems: 'center' }}
                         onClick={() => {
                             setIsOpen(false);
-                            useAppStore.setState({ activeTab: 'project_settings' });
+                            useAppStore.setState({ activeTab: 'project_settings', projectSettingsSection: 'general' });
                         }}
                     >
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
