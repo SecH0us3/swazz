@@ -83,7 +83,7 @@ Each finding rule in the SARIF report contains a MITRE CWE ID under its properti
 * `swazz/sensitive-data-leak`, `swazz/response-size-anomaly` ➡️ **CWE-200** (Exposure of Sensitive Information to an Unauthorized Actor)
 * `swazz/no-rate-limit` ➡️ **CWE-307** (Improper Restriction of Excessive Authentication Attempts)
 * `swazz/rate-limit-active` ➡️ **CWE-770** (Allocation of Resources Without Limits or Throttling)
-* `swazz/oob-interaction` ➡️ **CWE-918** (Server-Side Request Forgery) — the finding also carries `CWE-78`, `CWE-79` or `CWE-611` when its payload was a command, a script tag or an external entity
+* `swazz/oob-interaction` ➡️ **CWE-918** (Server-Side Request Forgery) — a finding whose payload was a command, a script tag or an external entity carries its own CWE in the result's `properties.cwe` instead (`CWE-78`, `CWE-79`, or `CWE-611` with `CWE-918`), which takes precedence over the rule's
 * `swazz/cors-misconfig` ➡️ **CWE-942** (Permissive Cross-Domain Policy with Untrusted Domains)
 * `swazz/csp-missing`, `swazz/csp-unsafe-directive`, `swazz/network-error` ➡️ **CWE-693** (Protection Mechanism Failure)
 * `swazz/crlf-injection`, `swazz/header-injection` ➡️ **CWE-113** (Improper Control of Generation of Code aka 'HTTP Response Splitting')
