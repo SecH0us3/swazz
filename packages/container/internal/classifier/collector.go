@@ -33,20 +33,6 @@ func (c *Classifier) NewCollector() *Collector {
 	return &Collector{c: c, defectCounts: make(map[defectKey]int)}
 }
 
-// isCallbackResult reports whether r stands for an OOB callback rather than for a response: no
-// status, no error, and the OOB finding (runner.HandleOOBInteraction).
-func isCallbackResult(r *swagger.FuzzResult) bool {
-	if r.Status != 0 || r.Error != "" {
-		return false
-	}
-	for _, f := range r.AnalyzerFindings {
-		if f.RuleID == "swazz/oob-interaction" {
-			return true
-		}
-	}
-	return false
-}
-
 // Findings returns the findings of the results added so far.
 func (col *Collector) Findings() []*Finding { return col.findings }
 
@@ -56,7 +42,8 @@ func (col *Collector) Add(r *swagger.FuzzResult) {
 	c := col.c
 	// 1. Standard status-code finding. A callback result (an OOB interaction) has no response,
 	// so its status 0 is not a network error.
-	if !isCallbackResult(r) && !col.full(RuleIDForResult(r), r.Method, r.Endpoint) {
+	callback := r.IsOOBCallback()
+	if !callback && !col.full(RuleIDForResult(r), r.Method, r.Endpoint) {
 		if sf := c.Classify(r); sf != nil && !IsIgnored(sf, c.ignoreRules) {
 			col.keep(sf)
 		}
@@ -69,6 +56,8 @@ func (col *Collector) Add(r *swagger.FuzzResult) {
 		}
 		source := "response_body"
 		switch {
+		case callback && af.RuleID == swagger.OOBInteractionRuleID:
+			source = SourceOOBCallback
 		case strings.HasPrefix(af.RuleID, "swazz/crlf-") || strings.HasPrefix(af.RuleID, "swazz/header-") || af.RuleID == "swazz/crlf-injection":
 			source = "response_headers"
 		case af.RuleID == "swazz/no-rate-limit" || af.RuleID == "swazz/rate-limit-active":

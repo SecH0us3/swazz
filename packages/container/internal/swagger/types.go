@@ -540,6 +540,24 @@ type FuzzResult struct {
 	NotSent bool `json:"-"`
 }
 
+// OOBInteractionRuleID is the rule of a confirmed Out-of-Band callback (runner.reportOOB).
+const OOBInteractionRuleID = "swazz/oob-interaction"
+
+// IsOOBCallback reports whether r stands for a confirmed OOB callback rather than for a response:
+// it has no status, no error and the OOB finding. Its status 0 is then no network error, and its
+// taxonomy is its finding's.
+func (r *FuzzResult) IsOOBCallback() bool {
+	if r == nil || r.Status != 0 || r.Error != "" {
+		return false
+	}
+	for _, f := range r.AnalyzerFindings {
+		if f.RuleID == OOBInteractionRuleID {
+			return true
+		}
+	}
+	return false
+}
+
 // FuzzResultSSE is the lightweight version sent over SSE to the browser.
 // Payload and ResponseBody are replaced with short preview strings (≤200 chars).
 // This prevents the browser from ever receiving megabyte-sized JSON strings.

@@ -6,6 +6,7 @@
 package classifier
 
 import (
+	"slices"
 	"strings"
 
 	"swazz-engine/internal/swagger"
@@ -75,8 +76,15 @@ func mergeTaxonomy(primary, fallback []string) []string {
 	return out
 }
 
+// findingOwnsTaxonomy lists the rules whose findings carry their own, complete taxonomy.
+var findingOwnsTaxonomy = map[string]bool{swagger.OOBInteractionRuleID: true}
+
 // ResolveTaxonomy returns the OWASP Web (2025), OWASP API (2023) and CWE
 // identifiers to attach to an analyzer finding.
+//
+// A rule in findingOwnsTaxonomy is the exception: its finding's taxonomy follows its payload, not
+// the rule, and is complete when the finding sets a CWE. Merging the rule's would add, say, SSRF
+// (CWE-918, API7) to a blind command injection confirmed by the same OOB callback.
 //
 // These are multi-valued classification lists, so the analyzer's own mapping and
 // the rule-ID tables are merged rather than one replacing the other:
@@ -90,6 +98,9 @@ func mergeTaxonomy(primary, fallback []string) []string {
 //     the API10 card for sql-error-leak, reflected-xss, cmdi-leak, ssti-leak and
 //     xxe-leak.
 func ResolveTaxonomy(f *swagger.AnalysisFinding, method, endpoint string) (owaspWeb, owaspAPI, cweIDs []string) {
+	if findingOwnsTaxonomy[f.RuleID] && len(f.CWEIDs) > 0 {
+		return slices.Clone(f.OWASPCategory), slices.Clone(f.OWASPAPICategory), slices.Clone(f.CWEIDs)
+	}
 	owaspWeb = mergeTaxonomy(f.OWASPCategory, OWASPCategories(f.RuleID))
 	owaspAPI = mergeTaxonomy(f.OWASPAPICategory, OWASPAPICategories(f.RuleID, method, endpoint, f.Evidence))
 	cweIDs = mergeTaxonomy(f.CWEIDs, CWEIdentifiers(f.RuleID, method, endpoint, f.Evidence))

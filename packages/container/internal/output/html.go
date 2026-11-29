@@ -244,6 +244,24 @@ func ToHTML(findings []*classifier.Finding, stats *swagger.RunStats) string {
                     </div>`, html.EscapeString(display))
 			}
 
+			if f.Error != "" {
+				label := "Error"
+				if f.IsOOBCallback() {
+					label = "Evidence"
+				}
+				responseHTML += fmt.Sprintf(`
+                    <div class="payload-block">
+                        <h4>%s</h4>
+                        <pre><code>%s</code></pre>
+                    </div>`, label, html.EscapeString(f.Error))
+			}
+
+			// An OOB callback has no response, so no HTTP status to show.
+			statusHTML := fmt.Sprintf("HTTP %d", f.Status)
+			if f.IsOOBCallback() {
+				statusHTML = "OOB callback"
+			}
+
 			owaspBadges := ""
 			for _, cat := range f.OWASPAPICategory {
 				parts := strings.SplitN(cat, " ", 2)
@@ -258,13 +276,13 @@ func ToHTML(findings []*classifier.Finding, stats *swagger.RunStats) string {
                     <div class="finding-meta">
                         <span class="badge profile-%s">%s</span>
                         %s
-                        <span class="status">HTTP %d</span>
+                        <span class="status">%s</span>
                         <span class="duration">%dms</span>
                     </div>
                     %s
                     %s
                 </div>`,
-				f.Level, f.Status, f.Profile, f.Profile, f.Profile, owaspBadges, f.Status, f.Duration, payloadHTML, responseHTML))
+				f.Level, f.Status, f.Profile, f.Profile, f.Profile, owaspBadges, statusHTML, f.Duration, payloadHTML, responseHTML))
 		}
 
 		findingRows.WriteString(`</div></div>`)

@@ -139,6 +139,15 @@ func ToMarkdown(findings []*classifier.Finding, stats *swagger.RunStats, version
 				sb.WriteString(fmt.Sprintf("  ```json\n  %s\n  ```\n", payloadPreview))
 			}
 
+			if f.Error != "" {
+				// Attacker-influenced (a target's error text, a callback's User-Agent): escaped.
+				label := "Error"
+				if f.IsOOBCallback() {
+					label = "Evidence"
+				}
+				sb.WriteString(fmt.Sprintf("- **%s:** %s\n", label, mdText(f.Error)))
+			}
+
 			if evidencePreview := previewString(f.ResponseBody, 500); evidencePreview != "" && evidencePreview != "<nil>" {
 				sb.WriteString("- **Response Preview:**\n")
 				sb.WriteString(fmt.Sprintf("  ```text\n  %s\n  ```\n", evidencePreview))

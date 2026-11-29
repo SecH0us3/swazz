@@ -105,3 +105,32 @@ func TestCollector_OOBCallbackResult(t *testing.T) {
 		t.Fatalf("findings %v", rules)
 	}
 }
+
+// An OOB callback's finding keeps its payload's taxonomy (a command payload is CWE-78, not
+// SSRF), its evidence (the parameter among it), and says where it came from.
+func TestCollector_OOBCallbackFinding(t *testing.T) {
+	col := New(nil).NewCollector()
+	col.Add(&swagger.FuzzResult{ID: "oob-t", Method: "POST", Endpoint: "/exec", AnalyzerFindings: []swagger.AnalysisFinding{{
+		RuleID: swagger.OOBInteractionRuleID, Level: "error", Evidence: "token=t | protocol=http | param=field host",
+		OWASPCategory: []string{"A05:2025 Injection"}, CWEIDs: []string{"CWE-78"},
+	}}})
+	fs := col.Findings()
+	if len(fs) != 1 {
+		t.Fatalf("findings %v", fs)
+	}
+	f := fs[0]
+	if f.Source != SourceOOBCallback || !f.IsOOBCallback() {
+		t.Errorf("source %q", f.Source)
+	}
+	if !reflect.DeepEqual(f.CWEIDs, []string{"CWE-78"}) || !reflect.DeepEqual(f.OWASPCategory, []string{"A05:2025 Injection"}) || len(f.OWASPAPICategory) != 0 {
+		t.Errorf("taxonomy bled from the rule: %v %v %v", f.CWEIDs, f.OWASPCategory, f.OWASPAPICategory)
+	}
+	if !strings.Contains(f.Error, "param=field host") {
+		t.Errorf("evidence %q", f.Error)
+	}
+	// A finding of the rule without a CWE of its own still gets the rule's.
+	_, _, cwe := ResolveTaxonomy(&swagger.AnalysisFinding{RuleID: swagger.OOBInteractionRuleID}, "GET", "/x")
+	if !reflect.DeepEqual(cwe, []string{"CWE-918"}) {
+		t.Errorf("rule CWE %v", cwe)
+	}
+}
