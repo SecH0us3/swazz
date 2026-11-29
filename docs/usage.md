@@ -489,7 +489,7 @@ sudo swazz-engine start --config swazz.config.json \
 
 - The listener does not tell the target apart from anything else that acted on the payload: a proxy, a WAF, a link scanner or a log pipeline that fetches URLs also calls back. Check the source address and User-Agent in the finding.
 - It does not serve TLS: use a TLS-terminating proxy in front of it for an `https` callback URL. DNS is UDP only (no TCP, EDNS or DNSSEC).
-- A scan keeps at most 50,000 unanswered tokens; the oldest are dropped past that. The listeners accept at most 50 HTTP callbacks and 100 DNS queries per second (bursts of 200), and the HTTP listener at most 256 open connections; more are dropped. Drops are counted: the log warns at the first one, and the end-of-scan summary says `N callbacks dropped at the OOB listener's rate limit; OOB results may be incomplete`.
+- A scan keeps at most 50,000 unanswered tokens; the oldest are dropped past that. The listeners accept at most 50 HTTP callbacks and 100 DNS queries per second (bursts of 200), and the HTTP listener at most 256 open connections (a connection must send its request within 3 seconds and is closed 5 seconds after it); more are dropped, a connection over the cap closed at once. Drops are counted: the log warns at the first one, and the end-of-scan summary says `N callbacks dropped at the OOB listeners' rate limit or connection cap; OOB results may be incomplete`.
 - See the [threat model](./security_review.md#oob-listener) for what the listener exposes.
 
 ## SSRF Protection & Private IP Filtering 🛡️

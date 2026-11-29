@@ -95,6 +95,8 @@ Each finding rule in the SARIF report contains a MITRE CWE ID under its properti
 * `swazz/null-pointer-exception` ➡️ **CWE-476** (Null Pointer Dereference)
 * `swazz/timeout` ➡️ **CWE-400** (Uncontrolled Resource Consumption)
 
+> **GitHub Code Scanning reads CWEs differently.** It takes them only from a rule's `properties.tags` (`external/cwe/cwe-<n>`), not from `properties.cwe` and not from a result's properties, and Swazz does not emit those tags. All `swazz/oob-interaction` findings therefore share one rule there, whatever their payload: read the CWE of a blind command injection, XSS or XXE callback from the result's `properties.cwe` (or the `CWE` line of its message) rather than from the rule. DefectDojo and other tools that read `properties.cwe` are not affected.
+
 ### 3. File & Endpoint Paths
 * The target API route (e.g. `/api/v1/users`) is mapped in the SARIF `locations[].physicalLocation.artifactLocation.uri` and is preserved in DefectDojo's **File Path** or **Location** attribute.
 * The HTTP verb (e.g., `POST`, `GET`, `DELETE`) is captured in `logicalLocations[0].name` and is surfaced directly.
