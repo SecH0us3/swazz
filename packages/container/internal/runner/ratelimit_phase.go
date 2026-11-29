@@ -115,6 +115,7 @@ func (r *Runner) rateLimitPhase(ctx context.Context) {
 					},
 				},
 			}
+			r.maskRunTokens(result)
 			r.Broadcast(Event{Type: EventResult, Data: result})
 		}
 

@@ -161,7 +161,7 @@ func (r *Runner) executeGRPCRequest(
 			Settings:       r.config.Settings,
 		})
 		result.AnalyzerFindings = r.analyzer.Analyze(input)
-		redactWeakTokens(result, input.TokenRedactions())
+		r.recordWeakTokens(result, input.TokenRedactions())
 		analyzer.ReleaseInput(input)
 	}
 

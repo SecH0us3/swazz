@@ -127,6 +127,9 @@ func (r *Runner) reportCredential(kind, name, value string, credential bool, iss
 	for i := range findings {
 		findings[i].ID = uuid.New().String()
 	}
+	// A weak session credential is masked in every result of the run from now on: the request
+	// headers that carry it, and any response that echoes it.
+	r.weakTokens.add([]string{analyzer.NormalizeTokenValue(value)})
 	res.AnalyzerFindings = findings
 	r.logInfo("[Session] %d weak-token finding(s) for %s", len(findings), src.Location)
 	r.BroadcastResult(res)

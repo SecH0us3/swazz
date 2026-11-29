@@ -111,6 +111,7 @@ func (r *Runner) HandleOOBTrigger(uuid string) {
 
 	res.AnalyzerFindings = []swagger.AnalysisFinding{finding}
 	res.OWASPCategory = finding.OWASPCategory
+	r.maskRunTokens(res)
 
 	// Broadcast this result to notify the coordinator/UI immediately
 	r.Broadcast(Event{

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -43,16 +44,30 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 	loginJWT := testJWT(t, map[string]any{"sub": "u1"})                                      // no exp
 	sessionJWT := testJWT(t, map[string]any{"sub": "u1", "iat": now, "exp": now + 30*86400}) // 30 days
 	staticJWT := testJWT(t, map[string]any{"sub": "ci-bot"})                                 // no exp, from the config
-	var v1Hits atomic.Int64
+	const cookieSID = "zq/7x9k"                                                              // weak, from the auth sequence
+	const bigSessionID = "1234567890123456789"                                               // 19 digits, under 64 bits
+	const ndjsonSID = "ab/cd12"                                                              // weak, in an NDJSON body
+	var v1Hits, meHits atomic.Int64
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/auth/login" && r.Method == http.MethodPost:
-			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "1042", Path: "/"})
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: cookieSID, Path: "/"})
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": loginJWT, "token_type": "Bearer"})
 		case r.URL.Path == "/api/session" && r.Method == http.MethodPost:
 			_ = json.NewEncoder(w).Encode(map[string]any{"id_token": sessionJWT, "session_token": "a1b2c3"})
+		case r.URL.Path == "/me":
+			meHits.Add(1)
+			// Echoes the session cookie in a field no token check reads, JSON-escaped, and in a
+			// header URL-escaped: only the run's set of weak tokens can mask it.
+			w.Header().Set("X-Next", "/cb?sid="+url.QueryEscape(cookieSID)+"#access_token="+url.PathEscape(cookieSID))
+			_, _ = w.Write([]byte(`{"greeting":"hi ` + strings.ReplaceAll(cookieSID, "/", `\/`) + `"}`))
+		case r.URL.Path == "/api/big" && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"sessionId":` + bigSessionID + `}`)) // past 2^53: decoding rounds it
+		case r.URL.Path == "/api/ndjson":
+			// Trailing data: the executor keeps the body as a string, escapes and all.
+			_, _ = w.Write([]byte(`{"sid":"` + strings.ReplaceAll(ndjsonSID, "/", `\/`) + `"}` + "\n" + `{"x":1}` + "\n"))
 		case r.URL.Path == "/v1/users":
 			v1Hits.Add(1)
 			_, _ = w.Write([]byte(`[{"id":1}]`))
@@ -84,6 +99,9 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 		},
 		Endpoints: []swagger.EndpointConfig{
 			{Path: "/v1/users", Method: "GET", Deprecated: true},
+			{Path: "/me", Method: "GET"},
+			{Path: "/api/big", Method: "POST"},
+			{Path: "/api/ndjson", Method: "GET"},
 			{Path: "/v2/users", Method: "GET"},
 			{Path: "/api/session", Method: "POST", Schema: swagger.SchemaProperty{
 				Type:       "object",
@@ -150,7 +168,9 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 	}
 	assert.Equal(t, map[string]string{
 		`auth_sequence global header "Authorization" (from POST /auth/login)`: "CWE-613", // JWT without exp
-		`auth_sequence cookie "sid" (from POST /auth/login)`:                  "CWE-331", // sid=1042
+		`auth_sequence cookie "sid" (from POST /auth/login)`:                  "CWE-331", // sid=zq/7x9k
+		`response body field "sessionId"`:                                     "CWE-331", // 19 digit id
+		`response body field "sid"`:                                           "CWE-331", // NDJSON ab/cd12
 		`scan configuration global header "X-Static-Token"`:                   "CWE-613", // static JWT without exp
 		`response body field "id_token"`:                                      "CWE-613", // 30 day JWT
 		`response body field "session_token"`:                                 "CWE-331", // a1b2c3
@@ -175,8 +195,16 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 	assert.Contains(t, sessionBody, "[REDACTED weak token, 6 chars]")
 	assert.Equal(t, "response_body", sourceOf(weak, `response body field "id_token"`))
 
-	// The reports carry them, with the tokens masked. loginJWT is the scan's own session: no
-	// report carries request headers, so it must not be in any of them either.
+	// Every weak value of the run, in every form a result can spell it: as is, JSON-escaped,
+	// URL-escaped, and the 19-digit id as float64 decoding rounds it.
+	secrets := map[string]string{
+		staticJWT: "staticJWT", loginJWT: "loginJWT", sessionJWT: "sessionJWT", "a1b2c3": "session_token",
+		cookieSID: "sid cookie", `zq\/7x9k`: "sid cookie JSON-escaped", url.QueryEscape(cookieSID): "sid cookie URL-escaped",
+		bigSessionID: "19 digit id", "1234567890123456800": "19 digit id rounded", "1.2345678901234568e+18": "19 digit id as float",
+		ndjsonSID: "NDJSON sid", `ab\/cd12`: "NDJSON sid JSON-escaped",
+	}
+
+	// The reports carry the findings, with every weak token masked.
 	js, err := json.Marshal(output.ToJSON(findings, nil, "test"))
 	require.NoError(t, err)
 	sarif, err := json.Marshal(output.ToSARIF(findings, "test", srv.URL))
@@ -196,7 +224,7 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 		if name != "junit" { // JUnit carries no response bodies
 			assert.Contains(t, report, "REDACTED weak", "%s report shows the masked body", name)
 		}
-		for tok, label := range map[string]string{staticJWT: "staticJWT", loginJWT: "loginJWT", sessionJWT: "sessionJWT", "a1b2c3": "session_token"} {
+		for tok, label := range secrets {
 			assert.NotContains(t, report, tok, "%s report holds %s", name, label)
 			// Nor any of a JWT's segments (the HTML report cuts long values).
 			if strings.Count(tok, ".") == 2 {
@@ -206,24 +234,19 @@ func TestRunner_WeakTokenAndDeprecatedAPIReachReports(t *testing.T) {
 			}
 		}
 	}
-	// The stream: responses, response headers and findings never hold a weak token. Request
-	// headers are the one exception: they carry the session the scan sends (loginJWT and
-	// staticJWT), as in every scan, and no token the API issued during it.
+	// The stream holds none either, request headers included: the session the scan sends is
+	// weak here, so it is masked in every result that carries it (the requests still send it).
 	require.NotEmpty(t, sse)
+	var sawMe, sawNDJSON bool
 	for _, evt := range sse {
-		var m map[string]any
-		require.NoError(t, json.Unmarshal([]byte(evt), &m))
-		reqHeaders, err := json.Marshal(m["requestHeaders"])
-		require.NoError(t, err)
-		delete(m, "requestHeaders")
-		rest, err := json.Marshal(m)
-		require.NoError(t, err)
-		for _, tok := range []string{staticJWT, loginJWT, sessionJWT, "a1b2c3"} {
-			assert.NotContains(t, string(rest), tok)
+		for tok, label := range secrets {
+			assert.NotContains(t, evt, tok, "SSE event holds %s", label)
 		}
-		assert.NotContains(t, string(reqHeaders), sessionJWT)
-		assert.NotContains(t, string(reqHeaders), "a1b2c3")
+		sawMe = sawMe || strings.Contains(evt, `"endpoint":"/me"`)
+		sawNDJSON = sawNDJSON || strings.Contains(evt, `"endpoint":"/api/ndjson"`)
 	}
+	assert.True(t, sawMe && sawNDJSON, "the echo and NDJSON endpoints were fuzzed")
+	assert.Positive(t, meHits.Load())
 	assert.Contains(t, string(js), "API2:2023 Broken Authentication")
 	assert.Contains(t, string(js), "API9:2023 Improper Assets Management")
 

@@ -571,6 +571,19 @@ type FuzzResult struct {
 	// NotSent marks a request the scan stopped before sending (it was held): not a result, so it
 	// is never counted, streamed, kept or reported.
 	NotSent bool `json:"-"`
+	// Unmasked is the request and response as sent and received, set only when the runner masked
+	// a weak session token in them (runner token_redaction.go). The post-scan phases that replay
+	// a request read it; it is never streamed or reported.
+	Unmasked *UnmaskedExchange `json:"-"`
+}
+
+// UnmaskedExchange holds a FuzzResult's fields as they were before weak tokens were masked.
+type UnmaskedExchange struct {
+	Payload        any
+	ResolvedPath   string
+	RequestURI     string
+	RequestHeaders map[string]string
+	ResponseBody   any
 }
 
 // FuzzResultSSE is the lightweight version sent over SSE to the browser.

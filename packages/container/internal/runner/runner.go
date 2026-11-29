@@ -213,6 +213,9 @@ type Runner struct {
 	// "METHOD path", built by initRun and read-only during the run.
 	authIssued    map[string]credentialOrigin
 	deprecatedOps atomic.Pointer[map[string]bool]
+	// weakTokens is every weak token value swazz/weak-token found this run, masked in every
+	// result that leaves an executor (see token_redaction.go); cleared by initRun.
+	weakTokens weakTokenSet
 
 	proxyOnce   sync.Once
 	proxyClient atomic.Pointer[http.Client] // see proxiedClient
@@ -491,7 +494,9 @@ func (r *Runner) Start(ctx context.Context) error {
 	}
 
 	r.resultsMu.Lock()
-	candidates := replayCandidates(r.allResults)
+	// The replay phases resend the requests as they were sent, weak tokens and all; whatever
+	// they produce goes out through sendRequest and is masked again.
+	candidates := asSent(replayCandidates(r.allResults))
 	r.resultsMu.Unlock()
 
 	// The run's detector holds the IDs harvested from the responses above.

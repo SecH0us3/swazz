@@ -217,9 +217,7 @@ func (r *Runner) executeAuthSequence(ctx context.Context, sequence []swagger.Aut
 		}
 
 		if cfg.Settings.Debug {
-			// codeql[go/request-forgery] false positive: fuzzer auth
-			dump, _ := httputil.DumpResponse(resp, false) //lgtm[go/request-forgery]
-			r.logDebug("--- [DEBUG] Auth Response ---\n%s\n-----------------------------", string(dump))
+			r.logDebug("--- [DEBUG] Auth Response ---\n%s\n-----------------------------", dumpResponseMasked(resp))
 		}
 
 		r.logDebug("[Auth] Step %d: %s %s -> %d", i+1, step.Method, fullURL, resp.StatusCode)

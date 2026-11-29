@@ -7,6 +7,8 @@ package runner
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httputil"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"swazz-engine/internal/analyzer"
 	"swazz-engine/internal/license"
 	"swazz-engine/internal/logger"
 	"swazz-engine/internal/redact"
@@ -565,4 +568,44 @@ func (r *Runner) logCompletionSummary(stats swagger.RunStats) {
 		r.logInfo("✨ Security Findings:   Clean scan (0 analyzer findings)")
 	}
 	r.logInfo("════════════════════════════════════════════════════════════════")
+}
+
+// dumpResponseMasked is httputil.DumpResponse without the body, with the token-bearing headers
+// masked (Set-Cookie values, Authorization and other credential headers) so a debug log does not
+// carry the session tokens a response issues.
+func dumpResponseMasked(resp *http.Response) string {
+	if resp == nil {
+		return ""
+	}
+	masked := *resp
+	masked.Header = maskTokenHeaders(resp.Header)
+	dump, _ := httputil.DumpResponse(&masked, false)
+	return string(dump)
+}
+
+// maskTokenHeaders is a copy of h with every credential header value masked.
+func maskTokenHeaders(h http.Header) http.Header {
+	out := h.Clone()
+	for name, vs := range out {
+		switch {
+		case strings.EqualFold(name, "Set-Cookie"):
+			for i, v := range vs {
+				pair, attrs, hasAttrs := strings.Cut(v, ";")
+				if cname, cval, ok := strings.Cut(pair, "="); ok {
+					v = cname + "=" + maskSensitiveString(strings.TrimSpace(cval))
+					if hasAttrs {
+						v += ";" + attrs
+					}
+				} else {
+					v = maskSensitiveString(v)
+				}
+				vs[i] = v
+			}
+		case isSensitiveHeader(name) || analyzer.IsSessionCredentialName(name):
+			for i, v := range vs {
+				vs[i] = maskSensitiveString(v)
+			}
+		}
+	}
+	return out
 }

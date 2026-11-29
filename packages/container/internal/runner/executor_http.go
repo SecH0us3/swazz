@@ -104,7 +104,27 @@ func (r *Runner) executeGeneratedRequestPinned(
 		payload, profile, queryParams, generatedHeaders, contentType, sentOOBTokens{ids: oobTokens, known: true}, pinned)
 }
 
+// sendRequest sends one request with sendRequestUnmasked and masks every weak token the run has
+// seen in its result: the one place every executor's result passes on its way out.
 func (r *Runner) sendRequest(
+	ctx context.Context,
+	baseURL, resolvedPath, originalPath, method string,
+	headers, cookies map[string]string,
+	payload any,
+	profile swagger.FuzzingProfile,
+	queryParams map[string]any,
+	generatedHeaders map[string]string,
+	contentType string,
+	oobTokens sentOOBTokens,
+	pinned []autochain.PinnedBinding,
+) *swagger.FuzzResult {
+	res := r.sendRequestUnmasked(ctx, baseURL, resolvedPath, originalPath, method, headers, cookies,
+		payload, profile, queryParams, generatedHeaders, contentType, oobTokens, pinned)
+	r.maskRunTokens(res)
+	return res
+}
+
+func (r *Runner) sendRequestUnmasked(
 	ctx context.Context,
 	baseURL, resolvedPath, originalPath, method string,
 	headers, cookies map[string]string,
@@ -482,8 +502,7 @@ func (r *Runner) sendRequest(
 		duration := time.Since(start).Milliseconds()
 
 		if err == nil && (logger.IsDebugEnabled() || r.config.Settings.Debug) {
-			dump, _ := httputil.DumpResponse(resp, false)
-			r.logDebug("\n--- Fuzz Response ---\n%s\n---------------------", string(dump))
+			r.logDebug("\n--- Fuzz Response ---\n%s\n---------------------", dumpResponseMasked(resp))
 		}
 
 		if err != nil {
@@ -687,7 +706,7 @@ func (r *Runner) sendRequest(
 				SentCookies:     cookies,
 			})
 			result.AnalyzerFindings = r.analyzer.Analyze(input)
-			redactWeakTokens(result, input.TokenRedactions())
+			r.recordWeakTokens(result, input.TokenRedactions())
 			analyzer.ReleaseInput(input)
 			if fileUploadSent && profile == swagger.ProfileMalicious && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				r.maybeVerifyUploadedFile(ctx, clientToUse, baseURL, req.URL, originalPath, method, mergedHeaders, cookies, payload, profile, resp.Header, respBody, result)
