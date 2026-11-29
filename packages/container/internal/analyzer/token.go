@@ -332,9 +332,9 @@ func inspectOpaque(token string, src TokenSource) (tokenIssue, bool) {
 		return tokenIssue{}, false
 	}
 	return tokenIssue{
-		kind:     "opaque-low-entropy",
-		level:    "warning",
-		message:  "The API issued a session token that is guessable: " + why + ".",
+		kind:    "opaque-low-entropy",
+		level:   "warning",
+		message: "The API issued a session token that is guessable: " + why + ".",
 		// No character of a guessable token is shown: its length and alphabet are what matter.
 		evidence: fmt.Sprintf("Location: %s | Token: **** (opaque, %d chars, ~%d-symbol alphabet) | estimated entropy: ~%.0f bits | Shannon: %.2f bits/char", src.Location, len(token), alphabet, bits, shannon),
 		cwe:      "CWE-331",

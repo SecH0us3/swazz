@@ -32,6 +32,16 @@ import (
 // mask tokens it judges strong: those stay in the result as before.
 type WeakTokenAnalyzer struct {
 	seen *onceSet
+	// now is the clock lifetimes and cookie expiry are judged by; nil means time.Now. Tests set
+	// it so a token's age never depends on when the test runs.
+	now func() time.Time
+}
+
+func (a *WeakTokenAnalyzer) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 // maxTokenBodyBytes bounds the response body parsed for tokens: token responses are small, and
@@ -128,8 +138,10 @@ type tokenCandidate struct {
 	src   TokenSource
 }
 
-// normalizeTokenValue is the form a token is checked, compared and masked in: surrounding space
-// and a "Bearer " scheme removed.
+// NormalizeTokenValue is the form a token is checked, compared and masked in (the value
+// TokenRedactions returns): surrounding space and a "Bearer " scheme removed.
+func NormalizeTokenValue(v string) string { return normalizeTokenValue(v) }
+
 func normalizeTokenValue(v string) string {
 	v = strings.TrimSpace(v)
 	if len(v) >= 7 && strings.EqualFold(v[:7], "bearer ") {
@@ -149,7 +161,7 @@ func (a *WeakTokenAnalyzer) Analyze(input *AnalysisInput) []swagger.AnalysisFind
 		return nil
 	}
 
-	now := time.Now()
+	now := a.clock()
 	var findings []swagger.AnalysisFinding
 	for _, c := range cands {
 		// A value the request carried (a payload, a fuzzed header, the scan's own session) echoed
@@ -271,7 +283,7 @@ func (a *WeakTokenAnalyzer) headerCandidates(h http.Header) []tokenCandidate {
 	}
 	var out []tokenCandidate
 	if len(h.Values("Set-Cookie")) > 0 {
-		now := time.Now()
+		now := a.clock()
 		for _, ck := range (&http.Response{Header: h}).Cookies() {
 			// A cookie being cleared (logout, rotation) is not a token being issued.
 			if ck.Value == "" || ck.MaxAge < 0 || (!ck.Expires.IsZero() && ck.Expires.Before(now)) {
