@@ -87,6 +87,7 @@ func (r *Runner) initRun(parentCtx context.Context) (context.Context, error) {
 	r.detector.Store(bola.NewDetector(r)) // a new run starts with no harvested IDs
 
 	r.oobStore.Clear()
+	r.resetOOB()
 	r.sstiStore.Clear()
 	r.userLogRepeats.reset()
 	r.workerPanicked.Store(false)
@@ -254,6 +255,8 @@ func (r *Runner) finalise(panicked bool) {
 	final.Progress.CurrentProfile = ""
 	r.latestStats.Store(&final)
 	r.logSuppressedSummary()
+	// Held DNS interactions are findings: they go out before the run's end event.
+	r.flushHeldOOB()
 	if panicked {
 		r.Broadcast(Event{Type: EventError, Data: RunPanicMessage})
 	} else {

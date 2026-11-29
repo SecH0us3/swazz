@@ -103,7 +103,7 @@ func TestBodyIterationsMatchesReference(t *testing.T) {
 			if got, want := g.BodyIterations(), referenceBodyIterations(g); got != want {
 				t.Fatalf("%s %v: BodyIterations = %d, reference = %d", profile, settings.PayloadCategories, got, want)
 			}
-			literal := &Generator{profile: g.profile, activeCategories: g.activeCategories}
+			literal := &Generator{profile: g.profile, activeCategories: g.activeCategories, oobOff: g.oobOff}
 			if got, want := literal.BodyIterations(), referenceBodyIterations(g); got != want {
 				t.Fatalf("%s: BodyIterations of a generator not built by New = %d, reference = %d", profile, got, want)
 			}

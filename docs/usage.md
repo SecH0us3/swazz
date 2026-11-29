@@ -113,6 +113,7 @@ Common `start` flags:
 - **`--no-auto-chain`**: Disable automatic request chaining DAG and live ID pooling (overrides `settings.enable_auto_chaining`).
 - **`--enable-eicar`**: Enable the opt-in EICAR antivirus test probe during file upload fuzzing (overrides `settings.enable_eicar_probe`; triggers standard AV/EDR alerts on scanned targets).
 - **`--allow-private-ips`** / **`--trusted-proxy <ip:port>`**: Override private IP restrictions or trust a local intercepting proxy.
+- **`--oob-listen <host:port>`** / **`--oob-public-url <url>`** / **`--oob-wait <duration>`**: Start the scan's own out-of-band callback listener so blind SSRF is confirmed by the target's callback; see [Blind SSRF & Out-of-Band Detection](#oob-detection). **`--oob-dns-domain <zone>`** (with **`--oob-dns-listen`**, default `:53`, or port 53 of the `--oob-listen` host when that is a loopback address, and **`--oob-dns-ip`**) adds a DNS listener for a zone you delegate to the host.
 - **`--disable-telemetry`**: Disable anonymous global scan count telemetry.
 - **`--waf-patch <vendor>`** / **`--waf-patch-output <path>`**: Synthesize virtual patch rules for `cloudflare`, `aws`, `gcp`, `azure`, `modsecurity`, `nginx`, `haproxy`, `caddy`, `k8s`, or `all`.
 
@@ -195,11 +196,11 @@ Unknown keys are ignored, so a misspelled key silently falls back to its default
   - **`enable_upload_follow_up`**: (Boolean) Enables same-origin follow-up `GET` verification for verifiable file-upload probes (stored SVG XSS, GIF polyglot, PNG `tEXt`, truncated/RTL filenames). Default is `true`.
   - **`enable_eicar_probe`**: (Boolean) Opt-in toggle for the 68-byte EICAR antivirus test probe (`swazz-eicar.txt`). Default is `false` because it triggers AV/EDR alerts on scanned targets.
   - **`response_size_anomaly_multiplier`**: (Float) The ratio multiplier above baseline response size required to trigger a `swazz/response-size-anomaly` warning (e.g., `5.0` for 5x larger than baseline). Default is `5.0`.
-  - **`iterations_per_profile`**: (Integer) Number of fuzzing iterations to run per profile.
+  - **`iterations_per_profile`**: (Integer) Number of fuzzing iterations to run per profile. It is a floor: the `MALICIOUS` profile always runs as many iterations as its enabled payload categories need for every payload to reach a parameter once, followed by the security-header iterations (`Referer`, `X-Forwarded-For`, `Origin`, `Host`, …). With the default categories that is **145 iterations per endpoint with parameters when an OOB server is set** (137 body + 8 security-header) and **140 without one** (132 + 8), up from 93 before the security-header iterations were counted (they never ran then). With active parameter fuzzing the body iterations are repeated for each parameter. An endpoint with **no parameters** runs only its **8 security-header iterations** (it used to send the same empty request 93 times, then 137, before them).
   - **`timeout_ms`**: (Integer) Request timeout limit in milliseconds.
   - **`bola_similarity_threshold`**: (Float) Threshold ratio for BOLA detection. Default is `0.85`.
   - **`time_anomaly_threshold_ms`**: (Integer) Threshold in milliseconds for detecting response time anomalies. Default is `4000`.
-  - **`oob_server_url`**: (String) Out-of-band interaction server URL for detecting SSRF / out-of-band vulnerability trigger interactions. Default is `""`. When callbacks go to the coordinator (the default for dashboard scans), one that arrives after the scan has ended is still added to that scan's findings as `swazz/oob-interaction`, for up to 7 days; the 2,000 most recent unanswered tokens of a scan are kept. Reports, exports and webhooks produced when the scan ended do not include it.
+  - **`oob_server_url`**: (String) Where out-of-band (OOB) payloads call back, for confirming blind SSRF, blind XXE, blind command injection and blind XSS. Default is `""`: with no server, no OOB payload is sent at all and the scan log says OOB detection is **off**, so a clean scan is not read as "no blind SSRF". Dashboard scans call back to the coordinator automatically; a CLI scan uses `--oob-listen` (which sets this). A server whose callbacks the scan does not receive (an interactsh or Burp Collaborator URL, say) still gets the payloads, and the log warns that swazz cannot confirm them. When callbacks go to the coordinator, one that arrives after the scan has ended is still added to that scan's findings as `swazz/oob-interaction`, for up to 7 days; the 2,000 most recent unanswered tokens of a scan are kept. Reports, exports and webhooks produced when the scan ended do not include it. See [Blind SSRF & Out-of-Band Detection](#oob-detection).
   - **`waf_check_enabled`**: (Boolean) If `true`, runs pre-scan domain WAF fingerprinting via `waf.secmy.app` before initiating fuzzing. The detected WAF type, confidence score, and bypass techniques are saved in the scan record and displayed in report summaries. Default is `true` (opt-out).
   - **`waf_check_endpoint`**: (String) Custom endpoint URL for the WAF analysis service. Defaults to `https://waf.secmy.app`.
   - **`debug`**: (Boolean) Enables debug logging output. Default is `false`.
@@ -453,6 +454,61 @@ sequenceDiagram
   - **Uploaded File Probe Card**: Displays field name, filename, declared MIME type, byte size, and `probeKind` for multipart and raw binary upload requests.
   - **Second-Order Follow-Up Badge**: Finding banners surface structured `followUpUrl` and `followUpStatus` (with `Evidence` fallback for older scans).
   - **Self-Contained Upload & 2-Step PoC**: **Live Replay & PoC Export** synthesizes exact reproducible probe bytes by `probeKind` (or `@filename` placeholders for custom corpus files) for `curl -F` / `--data-binary`, Python `files=`, TypeScript `FormData`, and Go `multipart.NewWriter`, appending Step 2 (`GET <followUpUrl>`) automatically when present.
+
+## Blind SSRF & Out-of-Band (OOB) Detection 🛰️ {#oob-detection}
+
+In-band analyzers (`swazz/ssrf-cloud-metadata`) only see an SSRF whose response comes back. A blind one (a webhook fetched by a queue worker, a link preview, an XML parser resolving an external entity) leaves nothing in the response. Swazz finds those out of band: the `malicious_oob_interaction` payload category puts a unique callback URL in parameters, headers (`Referer`, `X-Forwarded-For`, `Contact`, `X-Wap-Profile`), an external-entity XML document and an SVG upload, and reports `swazz/oob-interaction` only when the target actually calls that URL back.
+
+```mermaid
+sequenceDiagram
+    participant S as swazz (runner)
+    participant T as Target API
+    participant L as OOB listener (coordinator or --oob-listen)
+    S->>S: new random token per value (UUIDv4, 122 bits), remembered with endpoint + parameter
+    S->>T: GET /fetch?url=http://oob.example/api/oob/RUN/TOKEN
+    T-->>S: 202 Accepted (nothing reflected)
+    T->>L: GET /api/oob/RUN/TOKEN (later, from a worker)
+    L-->>T: 200 "ok" (same answer for any token)
+    L->>S: token + source IP, method, User-Agent
+    S->>S: token known and unanswered? -> finding for GET /fetch (field url)
+```
+
+- **Correlation**: every payload value gets its own token, registered with the endpoint, the parameter (`field url`, `header Referer`, `upload file (swazz-oob.svg)`) and the time it was sent. The finding names them and shows the callback's source address, method, User-Agent and delay; its evidence (`token=… | protocol=… | param=… | source=…`) is in every report format (JSON, SARIF, HTML, JUnit, Markdown). Each token is reported once; a callback for a token the run did not send, for another run, or one already reported, is ignored.
+- **DNS, then HTTP**: a target usually resolves the callback host and then connects. A DNS lookup is held for up to 3 seconds (never longer than the OOB wait) for an HTTP request with the same token: then one finding shows both (`protocol=dns+http`, the HTTP source and the resolver), at `error` level. A lookup with no request after it is reported alone, as a `warning`: the name was resolved (usually by the target's resolver), which does not show that a connection followed.
+- **What it shows**: the payload decides the CWE. A bare URL is SSRF (`CWE-918`, `API7:2023`), `curl`/`wget` is blind command injection (`CWE-78`), `<script src>` is blind XSS (`CWE-79`), the external-entity document is blind XXE (`CWE-611`). A DNS-only callback (a `warning`) means the name was resolved (usually by the target's resolver), not that it connected.
+- **Waiting**: after its last request the scan waits for late callbacks: 5 seconds for dashboard scans (later ones are still reported by the coordinator, see `oob_server_url`), and `--oob-wait` (default `10s`, at most `1h`) for the CLI listener. A callback after that is not reported in CLI mode.
+- **Off unless something listens**: without an OOB server no OOB payload is sent, and the scan log, start and end, says OOB detection is off. With a server the scan does not receive, the log says its callbacks cannot be confirmed.
+- **Redirects**: swazz never follows a target's redirect to one of its own callback URLs (an open redirect would otherwise be reported as SSRF from the scanner's own request): not to the OOB server's host and port, whatever the path, case, trailing dot or default port spelling, not into the DNS zone, and not to any URL carrying a token the run is waiting on, dashed or not, in either case.
+
+### Dashboard scans
+
+Callbacks go to the coordinator's `/api/oob/<runId>/<token>` route, which forwards them to the runner (with the caller's IP and User-Agent) and records late ones. Nothing to configure, as long as the target can reach the coordinator's public URL.
+
+### CLI scans: the self-hosted listener {#oob-listener}
+
+```bash
+# Target and scanner on one network (CI service containers, a staging VPC):
+swazz-engine start --config swazz.config.json \
+  --oob-listen 0.0.0.0:8099 --oob-public-url http://scanner.internal:8099 --oob-wait 30s
+
+# Plus DNS, for a zone delegated to this host (oob.example.com NS -> this host):
+sudo swazz-engine start --config swazz.config.json \
+  --oob-listen 0.0.0.0:8099 --oob-public-url http://203.0.113.5:8099 \
+  --oob-dns-domain oob.example.com --oob-dns-listen :53
+```
+
+- `--oob-public-url` is the URL the **target** reaches the listener at; it is required when `--oob-listen` binds every address. Swazz refuses to start with a URL it cannot use (no host, credentials, a query) or a listener on port `0` (payloads name the port before the listener binds, so a random one would never be called), rather than scan with a listener nothing can reach, and warns when the callback host is a local, private or reserved address but the target is not.
+- For an `https` public URL, put a TLS-terminating proxy in front of the listener. With `--oob-dns-domain` the callback host is `<token>.<zone>`, so the proxy needs a **wildcard certificate** for `*.<zone>`; without one, a target that checks certificates fails the handshake and only the DNS lookup is seen.
+- With `--oob-dns-domain`, callback hosts become `<token>.<zone>` (the listener's port and path are kept), so a target that only resolves the name is seen too. Create an `NS` record for the zone pointing at this host; the DNS listener answers `A`/`AAAA` for token names with `--oob-dns-ip` (default: the `--oob-public-url` host when it is an IP) and `TTL 0`, and `NXDOMAIN` (no records) for other names in the zone. The zone can be at most 220 characters, so that `<32 hex digits>.<zone>` fits a DNS name. The DNS listener binds `--oob-dns-listen` (default `:53`; port 53 of the `--oob-listen` host when that is a loopback address). Port 53 needs root or `CAP_NET_BIND_SERVICE`.
+- **In CI without a public address**, the listener works whenever the target can reach the runner (a service container, `docker compose`, a cluster-internal service). A target on the internet cannot call back to a runner behind NAT: the scan then shows OOB detection on but can only miss blind SSRF; expose the port (or put a reverse proxy or tunnel in front, e.g. for `https`) and pass its URL as `--oob-public-url`.
+- An external OOB service (interactsh, Burp Collaborator) can be set as `settings.oob_server_url`; swazz sends the payloads but cannot see their callbacks, so check that service yourself.
+
+### Limits and non-goals
+
+- The listener does not tell the target apart from anything else that acted on the payload: a proxy, a WAF, a link scanner or a log pipeline that fetches URLs also calls back. Check the source address and User-Agent in the finding.
+- It does not serve TLS: use a TLS-terminating proxy in front of it for an `https` callback URL. DNS is UDP only (no TCP, EDNS or DNSSEC).
+- A scan keeps at most 50,000 unanswered tokens; the oldest are dropped past that. The listeners accept at most 50 HTTP callbacks and 100 DNS queries per second (bursts of 200), and the HTTP listener at most 256 open connections (a connection must send its request within 3 seconds and is closed 5 seconds after it); more are dropped, a connection over the cap closed at once. Drops are counted: the log warns at the first one, and the end-of-scan summary says `N callbacks dropped at the OOB listeners' rate limit or connection cap; OOB results may be incomplete`.
+- See the [threat model](./security_review.md#oob-listener) for what the listener exposes.
 
 ## SSRF Protection & Private IP Filtering 🛡️
 

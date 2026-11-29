@@ -276,6 +276,15 @@ func ToSSE(r *swagger.FuzzResult) *swagger.FuzzResultSSE {
 	overallCategory := classifier.OWASPCategories(ruleID)
 	overallAPICategory := classifier.OWASPAPICategories(ruleID, r.Method, r.Endpoint, r.Error)
 	overallCWE := classifier.CWEIdentifiers(ruleID, r.Method, r.Endpoint, r.Error)
+	if r.IsOOBCallback() {
+		// No response: its status 0 is no network error, and the result is its OOB finding.
+		for _, f := range findingsCopy {
+			if f.RuleID == swagger.OOBInteractionRuleID {
+				overallCategory, overallAPICategory, overallCWE = f.OWASPCategory, f.OWASPAPICategory, f.CWEIDs
+				break
+			}
+		}
+	}
 
 	return &swagger.FuzzResultSSE{
 		ID:                 r.ID,
@@ -528,6 +537,7 @@ func (r *Runner) newGenerator(profile swagger.FuzzingProfile, endpoint string) *
 	gen.RunID = r.config.RunID
 	gen.Endpoint = endpoint
 	gen.OOBStore = r.oobStore
+	gen.OOBDNSDomain = r.oobDNSDomain
 	gen.SSTIStore = r.sstiStore
 	return gen
 }

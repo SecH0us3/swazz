@@ -118,7 +118,7 @@ var MaliciousCategories = []Category{
 	{ID: CatCORSMisconfig, Label: "CORS Misconfiguration", Description: "Origin header fuzzing for CORS bypass detection", Items: toAny(CORSOrigins)},
 	{ID: CatIPSpoofing, Label: "IP Spoofing", Description: "X-Forwarded-For, X-Real-IP injection for access control bypass", Items: toAny(IPSpoofing)},
 	{ID: CatJWTManipulation, Label: "JWT Manipulation", Description: "Authorization header fuzzing: alg:none, invalid tokens", Items: toAny(JWTManipulation)},
-	{ID: CatOOBInteraction, Label: "OOB Interaction", Description: "Injects unique URLs to detect blind SSRF, XSS, and command injection", Items: MaliciousOOB},
+	{ID: CatOOBInteraction, Label: "OOB Interaction", Description: "Injects unique URLs to detect blind SSRF, XSS, XXE, and command injection", Items: MaliciousOOB},
 	{ID: CatMaliciousCmdi, Label: "Command Injection", Description: "OS command injection payloads (e.g. ; id, | id, ; whoami, etc.)", Items: MaliciousCmdi},
 	{ID: CatMaliciousSSTI, Label: "Server-Side Template Injection (SSTI)", Description: "Template injection payloads (e.g. {{7*7}}, ${7*7}, etc.)", Items: MaliciousSSTI},
 	{ID: CatMaliciousXXE, Label: "XML External Entity (XXE)", Description: "XML external entity injection payloads for local file read", Items: MaliciousXXE},

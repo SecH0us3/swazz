@@ -452,8 +452,8 @@ app.get('/api/payload-catalog', (c) => {
       {
         "id": "malicious_oob_interaction",
         "label": "OOB Interaction",
-        "description": "Injects unique URLs to detect blind SSRF, XSS, and command injection",
-        "count": 4
+        "description": "Injects unique URLs to detect blind SSRF, XSS, XXE, and command injection",
+        "count": 5
       },
       {
         "id": "malicious_cmdi",

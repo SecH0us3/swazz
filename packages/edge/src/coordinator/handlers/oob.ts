@@ -38,6 +38,27 @@ async function recordLateCallback(context: HandlerContext, runId: string, uuid: 
   }
 }
 
+// What the runner is told of who made a callback, for the finding's evidence. Attacker-influenced:
+// cut here, cleaned again by the runner, escaped by the report formatters.
+export const MAX_OOB_SOURCE_FIELD = 256;
+
+function sourceField(value: string | null): string | undefined {
+  if (!value) return undefined;
+  // eslint-disable-next-line no-control-regex
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_OOB_SOURCE_FIELD);
+  return cleaned || undefined;
+}
+
+export function oobCallbackSource(request: Request): { protocol: 'http'; method?: string; remoteAddr?: string; userAgent?: string } {
+  return {
+    protocol: 'http',
+    method: sourceField(request.method),
+    // Set by Cloudflare's edge: a client cannot supply its own on a Workers route.
+    remoteAddr: sourceField(request.headers.get('CF-Connecting-IP')),
+    userAgent: sourceField(request.headers.get('User-Agent')),
+  };
+}
+
 export class OobHandler implements RouteHandler {
   async handle(request: Request, url: URL, context: HandlerContext): Promise<Response> {
     // Expected path format: /oob/<runId>/<uuid>
@@ -56,7 +77,8 @@ export class OobHandler implements RouteHandler {
           type: 'oob_trigger',
           payload: {
             runId,
-            uuid
+            uuid,
+            source: oobCallbackSource(request),
           }
         }));
       } catch (err) {

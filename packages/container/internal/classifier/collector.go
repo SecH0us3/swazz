@@ -40,8 +40,10 @@ func (col *Collector) Findings() []*Finding { return col.findings }
 // has its findings is skipped before any work, so a scan that repeats one defect stays cheap.
 func (col *Collector) Add(r *swagger.FuzzResult) {
 	c := col.c
-	// 1. Standard status-code finding
-	if !col.full(RuleIDForResult(r), r.Method, r.Endpoint) {
+	// 1. Standard status-code finding. A callback result (an OOB interaction) has no response,
+	// so its status 0 is not a network error.
+	callback := r.IsOOBCallback()
+	if !callback && !col.full(RuleIDForResult(r), r.Method, r.Endpoint) {
 		if sf := c.Classify(r); sf != nil && !IsIgnored(sf, c.ignoreRules) {
 			col.keep(sf)
 		}
@@ -54,6 +56,8 @@ func (col *Collector) Add(r *swagger.FuzzResult) {
 		}
 		source := "response_body"
 		switch {
+		case callback && af.RuleID == swagger.OOBInteractionRuleID:
+			source = SourceOOBCallback
 		case strings.HasPrefix(af.RuleID, "swazz/crlf-") || strings.HasPrefix(af.RuleID, "swazz/header-") || af.RuleID == "swazz/crlf-injection":
 			source = "response_headers"
 		case af.RuleID == "swazz/no-rate-limit" || af.RuleID == "swazz/rate-limit-active":
