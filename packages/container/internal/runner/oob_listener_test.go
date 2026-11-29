@@ -101,13 +101,16 @@ func TestOOBListener_BenchEndToEnd(t *testing.T) {
 	r := newBenchRunner(b, l, true, 3*time.Second)
 
 	// Forged callbacks while the scan runs: a token nobody sent, and one for another run.
+	noKeepAlive := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	forgedDone := make(chan struct{})
 	forged := func() {
+		defer close(forgedDone)
 		for _, p := range []string{
 			"/api/oob/bench-run/" + oob.NewToken(),
 			"/api/oob/other-run/" + oob.NewToken(),
 			"/api/oob/" + oob.NewToken(),
 		} {
-			resp, err := http.Get("http://" + l.http.Addr().String() + p)
+			resp, err := noKeepAlive.Get("http://" + l.http.Addr().String() + p)
 			if err == nil {
 				_ = resp.Body.Close()
 			}
@@ -116,6 +119,7 @@ func TestOOBListener_BenchEndToEnd(t *testing.T) {
 	go forged()
 
 	s := runBench(t, r)
+	<-forgedDone
 	tp, _, fp := b.report(t, s)
 	assert.Zero(t, fp, "a clean endpoint was reported")
 

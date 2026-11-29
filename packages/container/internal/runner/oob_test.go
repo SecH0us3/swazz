@@ -244,7 +244,8 @@ func TestOOBRedirectGuard(t *testing.T) {
 	}))
 	defer target.Close()
 
-	r := New(&swagger.Config{Settings: swagger.Settings{OOBServerURL: cb.URL}, Security: swagger.SecurityConfig{AllowPrivateIPs: true}}, nil)
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	r := New(&swagger.Config{Settings: swagger.Settings{OOBServerURL: cb.URL}, Security: swagger.SecurityConfig{AllowPrivateIPs: true}}, client)
 	defer r.Close()
 	r.UseOOBListener("oob.example")
 	tok := oob.NewToken()

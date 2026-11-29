@@ -70,7 +70,10 @@ func benchCallbackURL(listener string) string {
 // followed a redirect to its own callback URL would otherwise only fail to resolve it.
 func (b *ssrfBench) client() *http.Client {
 	dialer := &net.Dialer{Timeout: time.Second}
+	// No keep-alive: an idle connection left to a closed bench server is a leaked goroutine
+	// (goleak in TestMain).
 	return &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
