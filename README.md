@@ -115,7 +115,7 @@ The dashboard's Cloudflare worker (`packages/web/worker.ts`) can serve the stati
 2. Deploy the dashboard with `npm run deploy:web`.
 3. Set the `API_URL` variable of the dashboard worker to the coordinator's URL (e.g. `https://swazz-api.yourdomain.com`).
 
-The dashboard's paths (`/projects/<id>/<tab>`, `/settings/<section>`) are client-side routes: `wrangler.jsonc` serves `index.html` for them and still runs the worker first for `/api/*` and `/health`. Behind another web server, add the same fallback ([details](https://sech0us3.github.io/swazz/deployment.html#frontend-spa-routing)).
+The dashboard's paths (`/projects/<id>/<tab>`, `/settings/<section>`) are client-side routes: on Cloudflare every request except the hashed `/assets/*` bundles runs through `worker.ts`, which serves `index.html` for them with the dashboard's Content-Security-Policy and proxies `/api/*` and `/health`. Behind another web server, add the same fallback ([details](https://sech0us3.github.io/swazz/deployment.html#frontend-spa-routing)).
 
 Runner agents do not need to be reachable from the dashboard: they connect out to the coordinator over WebSocket.
 

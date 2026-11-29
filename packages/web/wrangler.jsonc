@@ -5,11 +5,13 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    // Dashboard routes (/projects/:id/:tab, /settings/:section, ...) are client-side: any path
-    // that is not a file gets index.html. /api/* and /health must still reach the Worker, also on
-    // browser navigations (the OAuth login starts with one), so they run the Worker first.
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/health"]
+    // Everything except the hashed bundles runs the Worker first, so every HTML response (the app
+    // shell at / and at the client-side routes /projects/:id/:tab, /settings/:section, ...) gets
+    // the security headers from worker.ts, and /api/* and /health reach the proxy also on browser
+    // navigations (the OAuth login starts with one). The Worker serves index.html for dashboard
+    // routes itself (worker.ts); a miss under /assets/ falls through to it and gets a 404, never
+    // the app shell.
+    "run_worker_first": ["/*", "!/assets/*"]
   },
   "vars": {
     "API_URL": "https://your-gcp-backend-url.com"

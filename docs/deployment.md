@@ -84,11 +84,16 @@ The entire stack is deployed on a single virtual machine (VM) using **Docker Com
 
 #### Client-side routes {#frontend-spa-routing}
 
-Dashboard URLs such as `/projects/<id>/findings` or `/settings/security` are routes of the single-page app ([Dashboard URLs & deep links](./usage.md#dashboard-urls)): the server must answer any path that is not a file with `index.html`, or a reload or a shared link returns 404. The bundled setups already do:
+Dashboard URLs such as `/projects/<id>/findings` or `/settings/security` are routes of the single-page app ([Dashboard URLs & deep links](./usage.md#dashboard-urls)): the server must answer them with `index.html`, or a reload or a shared link returns 404. The bundled setups already do:
 
-- **Cloudflare** (`packages/web/wrangler.jsonc`): `assets.not_found_handling = "single-page-application"`. Browser navigations would then get `index.html` for `/api/*` too (the GitHub/GitLab sign-in starts with one), so `assets.run_worker_first = ["/api/*", "/health"]` keeps sending those paths to the worker that proxies them to the coordinator.
+- **Cloudflare** (`packages/web/wrangler.jsonc`): `assets.run_worker_first = ["/*", "!/assets/*"]` sends every request except the hashed bundles under `/assets/` through `worker.ts`, so all HTML, `/api/*` and `/health` get its Content-Security-Policy and security headers. The worker proxies `/api/*` and `/health` to the coordinator and serves everything else from the static assets:
+  - a file that exists (`/favicon.svg`, `/robots.txt`, …) is served as is;
+  - a dashboard route (`/`, `/projects/…`, `/settings/…`, `/about`, …) gets `index.html` with `200`;
+  - another path opened in a browser gets `index.html` with `404` and `X-Robots-Tag: noindex` (the app opens its default view), and any other miss a plain `404`;
+  - a missing `/assets/*` file (a bundle from an older deploy) is a plain `404`, never `index.html`, so a stale tab fails loudly instead of parsing HTML as JavaScript.
+  The policy allows `worker-src 'self' blob:` for the guest sign-in's proof-of-work worker. Do not add `not_found_handling = "single-page-application"`: browser navigations then bypass the worker and get `index.html` without these headers.
 - **Docker / nginx** (`packages/web/nginx.conf`): `try_files $uri $uri/ /index.html`.
-- **Other servers**: add the equivalent fallback, and keep `/api/*` proxied to the coordinator ahead of it.
+- **Other servers**: add the equivalent fallback, keep `/api/*` proxied to the coordinator ahead of it, and send the same security headers on `index.html`.
 
 ### 4. Runner Agent Setup (Isolated VM) {#runner-agent-setup}
 1. Generate an Ed25519 keypair for the agent:
