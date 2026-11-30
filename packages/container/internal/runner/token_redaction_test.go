@@ -174,6 +174,45 @@ func TestRedactWeakTokens_StringBodyEscapes(t *testing.T) {
 	assert.NotContains(t, res.ResponseBody, `c123`)
 }
 
+// A string body that is not JSON, or stops being JSON (an XSSI prefix, an SSE stream, text
+// between values), is unescaped leniently: a token escaped in it another way still withholds it.
+func TestRedactWeakTokens_EscapedTokenAfterNonJSON(t *testing.T) {
+	t.Parallel()
+	tok := "ab+cd1234" // json.Marshal keeps "+": its \u002b form is not among the replaced forms
+	for name, body := range map[string]string{
+		"xssi prefix":           ")]}'\n{\"t\":\"ab\\u002bcd1234\"}",
+		"server-sent events":    "data: {\"t\":\"ab\\u002bcd1234\"}\n\n",
+		"text between values":   "{\"a\":1}\nnot json\n{\"t\":\"ab\\u002bcd1234\"}",
+		"surrogates and escape": "x {\"t\":\"\\u0061b\\u002bcd1234 \\ud83d\\ude00\"",
+	} {
+		res := &swagger.FuzzResult{ResponseBody: body}
+		redactWeakTokens(res, []string{tok})
+		assert.Equal(t, withheldBody, res.ResponseBody, name)
+	}
+
+	// Escapes alone do not withhold a body that holds no token.
+	clean := ")]}'\n{\"t\":\"caf\\u00e9 \\/ \\\"q\\\" \\x\"}"
+	res := &swagger.FuzzResult{ResponseBody: clean}
+	redactWeakTokens(res, []string{tok})
+	assert.Equal(t, clean, res.ResponseBody)
+}
+
+func TestLenientUnescape(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		`a\u002bb`:              "a+b",
+		`\/\"\\\n\t`:            "/\"\\\n\t",
+		`\ud83d\ude00!`:         "\U0001F600!",
+		`\u12`:                  `\u12`,
+		`\uZZZZ`:                `\uZZZZ`,
+		`\x`:                    `\x`,
+		`trailing \`:            `trailing \`,
+		`lone \ud83d surrogate`: "lone \uFFFD surrogate",
+	} {
+		assert.Equal(t, want, lenientUnescape(in), in)
+	}
+}
+
 // Headers and URLs carry a token URL-escaped: a redirect's query or fragment.
 func TestRedactWeakTokens_URLForms(t *testing.T) {
 	t.Parallel()

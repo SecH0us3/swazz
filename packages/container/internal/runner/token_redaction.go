@@ -8,6 +8,7 @@ package runner
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"swazz-engine/internal/analyzer"
 	"swazz-engine/internal/swagger"
@@ -41,16 +44,18 @@ const maxRunWeakTokens = 256
 // Invariant: no weak token value swazz/weak-token found in a run — in a response or in the
 // session the scan holds — appears in any result of that run: not in the result that carried it,
 // and not in a later one (a /me echo, a harvested value sent back in a header, URL or payload, a
-// finding of another rule quoting it). Results leave the executor through sendRequest, which
-// masks them with the run's set; the few results built elsewhere (rate-limit, OOB callbacks) are
-// masked before they are broadcast.
+// finding of another rule quoting it, a BOLA or differential finding naming a harvested id).
+// Every result leaves the runner through Broadcast, which masks it with the run's set: the one
+// choke point, whatever built the result or added findings to it after sendRequest (which masks
+// too, so the replay phases get Unmasked and the fuzz loop's retained results are masked).
 //
 // A token is searched in every form a result can hold it in: as is, JSON-escaped (with and
 // without HTML escaping, with "/" as "\/"), and URL-escaped (query and path). A JSON body is
 // masked in its parsed form, where escapes are already undone, and a JSON number is compared as a
 // number, so an id past 2^53 that decoding rounded still matches. The check fails closed: a body
 // or payload that still holds a token after masking — a string body whose JSON values decode to
-// one through an escape not listed above, a value of a type the walk does not know, a tree deeper
+// one through an escape not listed above, or whose text spells one once its escapes are undone
+// leniently where it is not JSON, a value of a type the walk does not know, a tree deeper
 // than maxRedactionDepth — is withheld whole. Masking errs towards over-masking: a short token is
 // replaced wherever it occurs, and a number equal to a numeric token's float value is replaced.
 //
@@ -66,6 +71,11 @@ type redactionPlan struct {
 	numbers map[float64]string
 	// numberText maps a numeric token's text to its mask.
 	numberText map[string]string
+	// minLen is the shortest needle; heads the hashed first gramLen bytes of every needle (a
+	// 64 Ki-bit set): mayHold's pre-filter, so a string that holds no needle is not copied by the
+	// replacer, which allocates on every call once it has more than one needle.
+	minLen, gramLen int
+	heads           *[1 << 10]uint64
 }
 
 func newRedactionPlan(tokens []string) *redactionPlan {
@@ -101,7 +111,42 @@ func newRedactionPlan(tokens []string) *redactionPlan {
 		pairs = append(pairs, n.text, n.mask)
 	}
 	p.replacer = strings.NewReplacer(pairs...)
+	if len(needles) > 0 {
+		p.minLen = len(needles[len(needles)-1].text)
+		p.gramLen = min(p.minLen, maxGramLen)
+		p.heads = new([1 << 10]uint64)
+		for _, n := range needles {
+			h := gramHash(n.text, 0, p.gramLen)
+			p.heads[h>>6] |= 1 << (h & 63)
+		}
+	}
 	return p
+}
+
+// maxGramLen is the length of the needle prefixes mayHold looks for.
+const maxGramLen = 3
+
+// gramHash hashes s[i:i+k] (k <= 4) to a bit of the 64 Ki-bit heads set.
+func gramHash(s string, i, k int) uint32 {
+	var v uint32
+	for j := 0; j < k; j++ {
+		v = v<<8 | uint32(s[i+j])
+	}
+	return (v * 2654435761) >> 16
+}
+
+// mayHold reports whether s can hold a needle: false is certain, true sends s to the replacer.
+func (p *redactionPlan) mayHold(s string) bool {
+	if p.heads == nil || len(s) < p.minLen {
+		return false
+	}
+	for i, last := 0, len(s)-p.minLen; i <= last; i++ {
+		h := gramHash(s, i, p.gramLen)
+		if p.heads[h>>6]&(1<<(h&63)) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // tokenForms are the spellings of t a result can carry: as is, JSON-escaped, URL-escaped.
@@ -155,17 +200,27 @@ func (p *redactionPlan) apply(res *swagger.FuzzResult) {
 			res.Unmasked = &orig
 		}
 	}()
+	// Each field is written only when masking changed it: a result masked again (sendRequest,
+	// then Broadcast) is not written to at all.
 	if res.ResponseBody != nil {
-		res.ResponseBody = p.maskWhole(res.ResponseBody, withheldBody)
+		if v := p.maskWhole(res.ResponseBody, withheldBody); !sameRef(v, res.ResponseBody) {
+			res.ResponseBody = v
+		}
 	}
 	if res.Payload != nil {
-		res.Payload = p.maskWhole(res.Payload, withheldPayload)
+		if v := p.maskWhole(res.Payload, withheldPayload); !sameRef(v, res.Payload) {
+			res.Payload = v
+		}
 	}
-	res.ResolvedPath = p.str(res.ResolvedPath)
-	res.RequestURI = p.str(res.RequestURI)
-	res.Error = p.str(res.Error)
-	res.ResponseHeaders = p.header(res.ResponseHeaders)
-	res.RequestHeaders = p.stringMap(res.RequestHeaders)
+	setIfChanged(&res.ResolvedPath, p.str(res.ResolvedPath))
+	setIfChanged(&res.RequestURI, p.str(res.RequestURI))
+	setIfChanged(&res.Error, p.str(res.Error))
+	if h := p.header(res.ResponseHeaders); !sameHeaderRef(h, res.ResponseHeaders) {
+		res.ResponseHeaders = h
+	}
+	if m := p.stringMap(res.RequestHeaders); !sameMapRef(m, res.RequestHeaders) {
+		res.RequestHeaders = m
+	}
 	if len(res.AnalyzerFindings) > 0 {
 		var findings []swagger.AnalysisFinding
 		for i, f := range res.AnalyzerFindings {
@@ -182,6 +237,21 @@ func (p *redactionPlan) apply(res *swagger.FuzzResult) {
 			res.AnalyzerFindings = findings
 		}
 	}
+}
+
+func setIfChanged(dst *string, v string) {
+	if *dst != v {
+		*dst = v
+	}
+}
+
+// sameHeaderRef and sameMapRef report whether header/stringMap returned the map they were given.
+func sameHeaderRef(a, b http.Header) bool {
+	return len(a) == len(b) && (a == nil || reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer())
+}
+
+func sameMapRef(a, b map[string]string) bool {
+	return len(a) == len(b) && (a == nil || reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer())
 }
 
 // exchangeChanged reports whether masking replaced any field orig holds.
@@ -217,7 +287,7 @@ func (p *redactionPlan) maskWhole(v any, withheld string) any {
 }
 
 func (p *redactionPlan) str(s string) string {
-	if s == "" {
+	if !p.mayHold(s) {
 		return s
 	}
 	return p.replacer.Replace(s)
@@ -240,12 +310,94 @@ func (p *redactionPlan) escapedHoldsToken(s string) bool {
 	for {
 		var v any
 		if err := dec.Decode(&v); err != nil {
-			return false // the rest is not JSON: its text was checked above
+			if err == io.EOF {
+				return false
+			}
+			// Not JSON (any more): a prefix such as )]}' or "data: ", or text between values.
+			// Undo JSON escapes in the whole text, leniently, and look again.
+			return p.containsToken(lenientUnescape(s))
 		}
 		if p.decodedHoldsToken(v, 0) {
 			return true
 		}
 	}
+}
+
+// lenientUnescape undoes the JSON string escapes in s wherever they occur (\uXXXX, surrogate
+// pairs included, and \/ \" \\ \b \f \n \r \t), outside any JSON structure. An escape it
+// cannot read is kept as it is.
+func lenientUnescape(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != '\\' || i+1 >= len(s) {
+			b.WriteByte(c)
+			continue
+		}
+		switch e := s[i+1]; e {
+		case '/', '"', '\\':
+			b.WriteByte(e)
+			i++
+		case 'b':
+			b.WriteByte('\b')
+			i++
+		case 'f':
+			b.WriteByte('\f')
+			i++
+		case 'n':
+			b.WriteByte('\n')
+			i++
+		case 'r':
+			b.WriteByte('\r')
+			i++
+		case 't':
+			b.WriteByte('\t')
+			i++
+		case 'u':
+			r, ok := hex4(s, i+2)
+			if !ok {
+				b.WriteByte(c)
+				continue
+			}
+			i += 5
+			if utf16.IsSurrogate(r) && i+6 < len(s) && s[i+1] == '\\' && s[i+2] == 'u' {
+				if r2, ok := hex4(s, i+3); ok {
+					if dr := utf16.DecodeRune(r, r2); dr != utf8.RuneError {
+						r = dr
+						i += 6
+					}
+				}
+			}
+			b.WriteRune(r)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// hex4 reads the four hex digits at s[i:i+4] as a rune.
+func hex4(s string, i int) (rune, bool) {
+	if i+4 > len(s) {
+		return 0, false
+	}
+	var r rune
+	for _, c := range []byte(s[i : i+4]) {
+		var d byte
+		switch {
+		case c >= '0' && c <= '9':
+			d = c - '0'
+		case c >= 'a' && c <= 'f':
+			d = c - 'a' + 10
+		case c >= 'A' && c <= 'F':
+			d = c - 'A' + 10
+		default:
+			return 0, false
+		}
+		r = r<<4 | rune(d)
+	}
+	return r, true
 }
 
 func (p *redactionPlan) containsToken(s string) bool {
@@ -331,7 +483,10 @@ func (w *redactionWalk) value(v any, depth int) (any, bool) {
 		if depth > 0 && p.escapedHoldsToken(s) {
 			w.withhold = true // a JSON document inside a field, escaping a token another way
 		}
-		return s, s != t
+		if s == t {
+			return v, false // v itself: re-boxing s would allocate for every string of the tree
+		}
+		return s, true
 	case []byte:
 		if s := p.str(string(t)); s != string(t) {
 			return s, true
