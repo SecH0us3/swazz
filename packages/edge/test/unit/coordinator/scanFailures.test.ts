@@ -238,6 +238,14 @@ describe('scan failures reach the dashboard', () => {
     expect(sent(server)).toEqual([{ type: 'error', data: { message: 'MCP server rejected the runner' } }]);
   });
 
+  it('frees ended runs\' replay buffers on the watchdog pass', async () => {
+    const { stateManager, queueService } = setup();
+    const sweep = vi.spyOn(stateManager.streams, 'sweep');
+    const res = await new RequestHandler(env, state, stateManager, queueService).handle(new Request('http://do/watchdog'));
+    expect(res.status).toBe(200);
+    expect(sweep).toHaveBeenCalledTimes(1);
+  });
+
   describe('stalled scan watchdog', () => {
     const T0 = 1_000_000_000_000;
     const stalled = (id: string, idle = STALLED_IDLE_MINUTES, status = 'dispatched') => ({ id, status, idle_minutes: idle });

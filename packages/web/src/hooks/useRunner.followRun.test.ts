@@ -373,7 +373,7 @@ describe('followRun', () => {
             socket().emit({ type: 'stream', epoch: 'ep2', gap: true });
             socket().emit(result('x', 9, 'ep2'));
             socket().emit({ type: 'complete', data: {}, seq: 10, epoch: 'ep2' });
-            expect(useAppStore.getState().scanIssue).toMatchObject({ level: 'warning', title: 'Some live results did not reach the dashboard' });
+            expect(useAppStore.getState().scanIssue).toMatchObject({ level: 'warning', title: 'Some live results may be missing from the dashboard' });
         });
 
         it('takes a restarted coordinator\'s new numbering', async () => {

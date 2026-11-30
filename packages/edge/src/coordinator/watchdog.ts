@@ -110,6 +110,8 @@ function stopOnRunner(context: HandlerContext, runner: WebSocket, runId: string)
 
 export class WatchdogHandler implements RouteHandler {
   async handle(_request: Request, _url: URL, context: HandlerContext): Promise<Response> {
+    // Ended runs' replay buffers are freed here too, not only when another run publishes.
+    context.stateManager.streams.sweep();
     const failed = await failStalledScans(context);
     return Response.json({ failed: failed.length });
   }

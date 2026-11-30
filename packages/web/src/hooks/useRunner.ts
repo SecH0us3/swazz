@@ -179,12 +179,12 @@ export function warningsIssue(count: number, recent: string[]): ScanIssue | null
     };
 }
 
-/** What the dashboard shows about a scan whose stream could not replay everything it missed. */
+/** What the dashboard shows about a scan whose stream could not replay everything since its cursor. */
 export function missedResultsIssue(): ScanIssue {
     return {
         level: 'warning',
-        title: 'Some live results did not reach the dashboard',
-        details: ['The scan completed, but the connection to it was lost for longer than the coordinator keeps results to replay. Its findings are stored with the scan.'],
+        title: 'Some live results may be missing from the dashboard',
+        details: ['The scan completed, but the connection to it was lost for longer than the coordinator keeps results to replay, so some results may not have reached the dashboard. Its findings are stored with the scan.'],
         hint: null,
     };
 }

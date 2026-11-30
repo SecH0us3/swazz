@@ -26,12 +26,27 @@
 // starts over on the new numbering and is told of the gap. Non-goals: surviving a restart (the
 // messages are not persisted; scan_events and findings are, and the dashboard says results may be
 // missing), and replaying more than the bounds below.
+//
+// Memory: one global coordinator serves every tenant within a 128 MB isolate, so the buffer stays a
+// small, fixed share of it. Sizes are counted conservatively (memoryCost): a string with any
+// non-ASCII character as two bytes per character (the runtime may store it as UTF-16), plus a fixed
+// overhead per kept message. A run's bytes count against both bounds; the run count only bounds the
+// per-run bookkeeping, as the bytes are bounded overall.
 
 export const MAX_MESSAGES_PER_RUN = 5_000;
-export const MAX_BYTES_PER_RUN = 4 * 1024 * 1024;
-export const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
-export const MAX_RUNS = 64;
+export const MAX_BYTES_PER_RUN = 2 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+export const MAX_RUNS = 256;
 export const ENDED_RETENTION_MS = 10 * 60_000;
+// What a kept message costs beyond its text: the entry object and its slot in the array.
+export const ENTRY_OVERHEAD_BYTES = 64;
+
+const NON_ASCII = /[^\x00-\x7f]/;
+
+/** The memory a kept message is counted as: never less than what it may take. */
+export function memoryCost(text: string): number {
+  return (NON_ASCII.test(text) ? 2 * text.length : text.length) + ENTRY_OVERHEAD_BYTES;
+}
 
 const EPOCH_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -47,6 +62,7 @@ export interface StreamCursor {
 interface Entry {
   seq: number;
   text: string;
+  cost: number;
 }
 
 interface RunStream {
@@ -81,6 +97,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * The message as it goes to the dashboard: its JSON with the stream position added at the end, so
+ * it wins over any seq or epoch of the runner's own (JSON.parse keeps a repeated key's last value).
+ * Null when the message does not serialize to a JSON object.
+ */
+function sequenced(message: Record<string, unknown>, seq: number, epoch: string): string | null {
+  const text = JSON.stringify(message);
+  if (typeof text !== 'string' || text[0] !== '{' || text[text.length - 1] !== '}') return null;
+  const position = `"seq":${seq},"epoch":"${epoch}"}`;
+  return text.length === 2 ? `{${position}` : `${text.slice(0, -1)},${position}`;
+}
+
 function trySend(ws: WebSocket, text: string): void {
   try {
     ws.send(text);
@@ -90,6 +118,8 @@ function trySend(ws: WebSocket, text: string): void {
 export class RunStreams {
   private streams = new Map<string, RunStream>();
   private totalBytes = 0;
+  // Running runs dropped for lack of room, logged once per coordinator instance.
+  private evictionLogged = false;
 
   constructor(private now: () => number = Date.now) {}
 
@@ -106,17 +136,23 @@ export class RunStreams {
     }
     this.sweep();
     const stream = this.streamFor(runId);
+    const text = sequenced(message, stream.next, stream.epoch);
+    if (text === null) {
+      const plain = JSON.stringify(message);
+      for (const ws of sockets ?? []) trySend(ws, plain);
+      return;
+    }
     const seq = stream.next++;
-    const text = JSON.stringify({ ...message, seq, epoch: stream.epoch });
     stream.touchedAt = this.now();
     if (retention === 'all') {
-      stream.entries.push({ seq, text });
-      stream.bytes += text.length;
-      this.totalBytes += text.length;
+      const cost = memoryCost(text);
+      stream.entries.push({ seq, text, cost });
+      stream.bytes += cost;
+      this.totalBytes += cost;
       this.trim(stream);
       this.enforceTotal(runId);
     } else if (retention === 'latest') {
-      this.setLatest(stream, { seq, text });
+      this.setLatest(stream, { seq, text, cost: memoryCost(text) });
     }
     for (const ws of sockets ?? []) trySend(ws, text);
   }
@@ -174,6 +210,7 @@ export class RunStreams {
       while (this.streams.size > MAX_RUNS) {
         const victim = this.victim(runId);
         if (victim === undefined) break;
+        if (this.streams.get(victim)?.endedAt === null) this.logEviction(victim);
         this.drop(victim);
       }
     }
@@ -181,10 +218,10 @@ export class RunStreams {
   }
 
   private setLatest(stream: RunStream, entry: Entry): void {
-    const previous = stream.latest?.text.length ?? 0;
+    const previous = stream.latest?.cost ?? 0;
     stream.latest = entry;
-    stream.bytes += entry.text.length - previous;
-    this.totalBytes += entry.text.length - previous;
+    stream.bytes += entry.cost - previous;
+    this.totalBytes += entry.cost - previous;
   }
 
   /** Drops a run's oldest kept messages until it is within the per-run bounds. */
@@ -201,8 +238,8 @@ export class RunStreams {
 
   private evictOldest(stream: RunStream): void {
     const entry = stream.entries[stream.head++];
-    stream.bytes -= entry.text.length;
-    this.totalBytes -= entry.text.length;
+    stream.bytes -= entry.cost;
+    this.totalBytes -= entry.cost;
     stream.evictedThrough = Math.max(stream.evictedThrough, entry.seq);
   }
 
@@ -245,6 +282,12 @@ export class RunStreams {
     return best?.[0];
   }
 
+  private logEviction(runId: string): void {
+    if (this.evictionLogged) return;
+    this.evictionLogged = true;
+    console.warn(`[Coordinator] More than ${MAX_RUNS} runs stream at once: the replay buffer of running scan ${runId} was dropped (its dashboards are told results may be missing on their next connection). Logged once per coordinator instance.`);
+  }
+
   private drop(runId: string): void {
     const stream = this.streams.get(runId);
     if (!stream) return;
@@ -252,8 +295,8 @@ export class RunStreams {
     this.streams.delete(runId);
   }
 
-  /** Forgets runs that ended more than ENDED_RETENTION_MS ago. */
-  private sweep(): void {
+  /** Forgets runs that ended more than ENDED_RETENTION_MS ago (also from the watchdog's pass). */
+  sweep(): void {
     const now = this.now();
     for (const [runId, stream] of this.streams) {
       if (stream.endedAt !== null && now - stream.endedAt > ENDED_RETENTION_MS) this.drop(runId);

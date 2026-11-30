@@ -12,6 +12,8 @@ import {
   MAX_TOTAL_BYTES,
   MAX_RUNS,
   ENDED_RETENTION_MS,
+  ENTRY_OVERHEAD_BYTES,
+  memoryCost,
 } from '../../../src/coordinator/runStreams';
 
 const socket = () => ({ send: vi.fn() }) as any;
@@ -131,6 +133,67 @@ describe('RunStreams', () => {
     expect(ids(ws).pop()).toBe('199');
   });
 
+  it('counts non-ASCII text at two bytes per character, so the caps hold for it too', () => {
+    expect(memoryCost('abc')).toBe(3 + ENTRY_OVERHEAD_BYTES);
+    expect(memoryCost('aé')).toBe(4 + ENTRY_OVERHEAD_BYTES);
+    expect(memoryCost('😀')).toBe(4 + ENTRY_OVERHEAD_BYTES);
+
+    const streams = new RunStreams();
+    // Cyrillic and emoji response previews, close to the per-run cap in characters.
+    const wide = 'ж😀'.repeat(16 * 1024);
+    for (let i = 0; i < 64; i++) streams.publish('run', { type: 'result', data: { id: String(i), wide } }, []);
+    expect(streams.size.bytes).toBeLessThanOrEqual(MAX_BYTES_PER_RUN);
+    // Counted as UTF-16, fewer of them fit than the same number of ASCII characters would.
+    const ws = socket();
+    streams.replay('run', ws, null);
+    const kept = ids(ws);
+    expect(kept.pop()).toBe('63');
+    const keptCost = messages(ws).slice(1).reduce((sum: number, m: any) => sum + memoryCost(JSON.stringify(m)), 0);
+    expect(keptCost).toBeLessThanOrEqual(MAX_BYTES_PER_RUN);
+    expect(kept.length + 1).toBeLessThan(Math.floor(MAX_BYTES_PER_RUN / (wide.length + ENTRY_OVERHEAD_BYTES)));
+    expect(greeting(ws)).toMatchObject({ gap: true });
+  });
+
+  it('puts the stream position last, over any seq or epoch of the runner\'s own', () => {
+    const streams = new RunStreams();
+    const live = socket();
+    streams.publish('run', { type: 'result', data: { id: 'a' }, seq: 999, epoch: 'forged' }, [live]);
+    streams.publish('run', {}, [live]);
+    const [first, second] = messages(live);
+    expect(first.seq).toBe(1);
+    expect(first.epoch).toMatch(/^[0-9a-f]{16}$/);
+    expect(second).toEqual({ seq: 2, epoch: first.epoch });
+  });
+
+  it('sends a message that does not serialize to an object as it is, unnumbered', () => {
+    const streams = new RunStreams();
+    const live = socket();
+    streams.publish('run', { toJSON: () => 'text' } as any, [live]);
+    expect(live.send.mock.calls.map((c: any[]) => c[0])).toEqual(['"text"']);
+  });
+
+  it('logs dropping a running run for lack of room once', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let now = 0;
+    const streams = new RunStreams(() => ++now);
+    for (let i = 0; i < MAX_RUNS + 3; i++) streams.publish(`run-${i}`, result('x'), []);
+    expect(streams.size.runs).toBe(MAX_RUNS);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('run-0');
+    warn.mockRestore();
+  });
+
+  it('frees ended runs on an explicit sweep (the watchdog pass), without a new publish', () => {
+    let now = 1_000;
+    const streams = new RunStreams(() => now);
+    streams.publish('run', result('a'), []);
+    streams.ended('run');
+    now += ENDED_RETENTION_MS + 1;
+    expect(streams.size.runs).toBe(1);
+    streams.sweep();
+    expect(streams.size).toEqual({ runs: 0, bytes: 0 });
+  });
+
   it('starts over on another epoch and says results may be missing (a restarted coordinator)', () => {
     const streams = new RunStreams();
     streams.publish('run', result('new'), []);
@@ -181,7 +244,8 @@ describe('RunStreams', () => {
   it('keeps the total within MAX_TOTAL_BYTES, taking from ended runs first', () => {
     const streams = new RunStreams();
     const big = 'x'.repeat(512 * 1024);
-    const runs = Math.ceil(MAX_TOTAL_BYTES / MAX_BYTES_PER_RUN) + 2;
+    // Each run keeps at least half its cap of these, so this many overflow the total.
+    const runs = Math.ceil(MAX_TOTAL_BYTES / (MAX_BYTES_PER_RUN / 2)) + 2;
     streams.publish('old', { type: 'result', data: { big } }, []);
     streams.ended('old');
     for (let r = 0; r < runs; r++) {
