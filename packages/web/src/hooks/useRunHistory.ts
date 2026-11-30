@@ -258,7 +258,11 @@ export function getOwaspApiCategories(ruleId: string, method?: string, endpoint?
     if (ruleId === 'swazz/bola-idor' || ruleId === 'swazz/tenant-isolation-bypass' || ruleId === 'swazz/path-traversal-leak') {
         return ['API1:2023 Broken Object Level Authorization'];
     }
-    if (ruleId === 'swazz/unauthorized-access' || ruleId === 'swazz/weak-token' || ruleId === 'swazz/jwt-tampering' || ruleId === 'swazz/dpop-bypass' || ruleId === 'swazz/dpop-tampering') {
+    // A weak token is an authentication weakness wherever it is issued (classifier/owasp_api.go).
+    if (ruleId === 'swazz/weak-token') {
+        return ['API2:2023 Broken Authentication'];
+    }
+    if (ruleId === 'swazz/unauthorized-access' || ruleId === 'swazz/jwt-tampering' || ruleId === 'swazz/dpop-bypass' || ruleId === 'swazz/dpop-tampering') {
         if (isAdmin || ruleId === 'swazz/jwt-tampering') {
             return ['API5:2023 Broken Function Level Authorization', 'API2:2023 Broken Authentication'];
         }
@@ -307,6 +311,14 @@ export function getOwaspApiCategories(ruleId: string, method?: string, endpoint?
 }
 
 export function getCweIds(ruleId: string, endpoint?: string, evidence?: string): string[] {
+    // The weakness decides the CWE, as the backend analyzer sets it: an opaque guessable token is
+    // CWE-331 (insufficient entropy), a JWT without exp or with a long lifetime CWE-613.
+    if (ruleId === 'swazz/weak-token') {
+        return [(evidence || '').includes('(opaque,') ? 'CWE-331' : 'CWE-613'];
+    }
+    if (ruleId === 'swazz/deprecated-api-leak') {
+        return ['CWE-1059'];
+    }
     const cats = getOwaspApiCategories(ruleId, undefined, endpoint, evidence);
     const cwes: string[] = [];
     for (const cat of cats) {
@@ -360,9 +372,10 @@ export function getOwaspCategories(ruleId: string, method?: string, endpoint?: s
         case 'swazz/server-header-leak':
         case 'swazz/x-powered-by-leak':
         case 'swazz/x-aspnet-version-leak':
-        case 'swazz/deprecated-api-leak':
         case 'swazz/shadow-api-detected':
             return ['A03:2025 Software Supply Chain Failures'];
+        case 'swazz/deprecated-api-leak':
+            return ['A02:2025 Security Misconfiguration'];
         case 'swazz/no-rate-limit':
         case 'swazz/rate-limit-active':
         case 'swazz/response-size-anomaly':

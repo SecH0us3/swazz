@@ -122,6 +122,13 @@ export function categorizeFinding(f: AnalysisFinding, responsePreview?: string):
         color = 'var(--color-error)';
         title = 'File Parser Crash / Error Disclosure';
         key = 'file_parser_error';
+    } else if (f.ruleId === 'swazz/weak-token') {
+        color = 'var(--color-warning)';
+        title = 'Weak Session Token';
+        key = 'weak_token';
+    } else if (f.ruleId === 'swazz/deprecated-api-leak') {
+        title = 'Deprecated API Still Served';
+        key = 'deprecated_api_leak';
     } else {
         title = f.message || 'Suspicious Anomaly';
         key = `other_${slugify(f.ruleId)}`;

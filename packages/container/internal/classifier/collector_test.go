@@ -90,6 +90,28 @@ func TestCollector_BoundsFindingsPerDefect(t *testing.T) {
 	}
 }
 
+// A weak token from a response header or Set-Cookie is a response_headers finding; one from the
+// body stays response_body.
+func TestCollector_WeakTokenSource(t *testing.T) {
+	t.Parallel()
+	col := New(nil).NewCollector()
+	col.Add(&swagger.FuzzResult{ID: "w", Method: "POST", Endpoint: "/login", Status: 200,
+		AnalyzerFindings: []swagger.AnalysisFinding{
+			{RuleID: "swazz/weak-token", Level: "warning", Evidence: `Location: Set-Cookie "sid" | Token: ****`},
+			{RuleID: "swazz/weak-token", Level: "warning", Evidence: `Location: response header "X-Auth-Token" | Token: ****`},
+			{RuleID: "swazz/weak-token", Level: "warning", Evidence: `Location: response body field "token" | Token: ****`},
+		}})
+	var got []string
+	for _, f := range col.Findings() {
+		if f.RuleID == "swazz/weak-token" {
+			got = append(got, f.Source)
+		}
+	}
+	if want := []string{"response_headers", "response_headers", "response_body"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sources = %v, want %v", got, want)
+	}
+}
+
 // An OOB callback result reaches the reports as its OOB finding, and only that: it has no
 // response, so its status 0 is not also a network error. A real network error still is one.
 func TestCollector_OOBCallbackResult(t *testing.T) {

@@ -155,6 +155,7 @@ func ParseSpec(raw json.RawMessage, opts ...ParserOption) (*ParseResult, error) 
 				Path:           path,
 				Method:         upperMethod,
 				OperationID:    getStringField(operation, "operationId"),
+				Deprecated:     isDeprecated(operation),
 				Schema:         schema,
 				ResponseSchema: respSchema,
 				Links:          extractResponseLinks(operation, fullSpec),
@@ -574,6 +575,14 @@ func extractHeaderParams(params []any, spec map[string]any, endpointHint string,
 	}
 
 	return result
+}
+
+// isDeprecated reports whether an operation object carries OpenAPI's `deprecated: true` (Swagger
+// 2.0 and OpenAPI 3.x alike). Only the JSON boolean counts: a string "true" is not the spec's
+// field, and reading it as one would report operations the spec never marked.
+func isDeprecated(operation map[string]any) bool {
+	v, ok := operation["deprecated"].(bool)
+	return ok && v
 }
 
 func getStringField(m map[string]any, key string) string {

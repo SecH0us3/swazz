@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"swazz-engine/internal/swagger"
 	"sync"
@@ -32,6 +33,16 @@ type AnalysisInput struct {
 	BaselineTimeMs    int64
 	TimeThresholdMs   int
 	Settings          swagger.Settings
+	// Deprecated is the operation's OpenAPI deprecated flag (EndpointConfig.Deprecated).
+	Deprecated bool
+	// SentHeaders and SentCookies are what the request carried besides SentPayload. Read-only:
+	// they belong to the caller.
+	SentHeaders map[string]string
+	SentCookies map[string]string
+
+	// tokenRedactions are the weak token values the weak-token analyzer found in this response;
+	// the caller masks them in its result (TokenRedactions). Reset by ReleaseInput.
+	tokenRedactions []string
 
 	// Views derived from the fields above, computed on first use and shared by every analyzer
 	// of one Analyze call. An input belongs to one response and one goroutine at a time; use
@@ -279,6 +290,19 @@ func valContains(val any, needles []string, in *AnalysisInput) bool {
 		return false
 	}
 }
+
+// addTokenRedaction records a token value the caller must mask in the result.
+func (in *AnalysisInput) addTokenRedaction(v string) {
+	if v == "" || slices.Contains(in.tokenRedactions, v) {
+		return
+	}
+	in.tokenRedactions = append(in.tokenRedactions, v)
+}
+
+// TokenRedactions returns the weak token values found in the response by the last Analyze. The
+// caller replaces each with RedactionMask in everything the result carries (body, headers,
+// findings) before streaming, keeping or reporting it. Read it before ReleaseInput.
+func (in *AnalysisInput) TokenRedactions() []string { return in.tokenRedactions }
 
 // ResponseAnalyzer is the interface implemented by each specific vulnerability scanner.
 type ResponseAnalyzer interface {

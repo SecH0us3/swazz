@@ -8,6 +8,18 @@ import { categorizeFinding } from './findings.js';
 import type { AnalysisFinding } from '../types.js';
 
 describe('findings utility', () => {
+    it('groups every weak-token finding under one title, whatever its message', () => {
+        for (const message of ['The API issued a JWT access token without an exp claim', 'The API issued a session token that is guessable']) {
+            const result = categorizeFinding({ ruleId: 'swazz/weak-token', level: 'warning', message });
+            expect(result).toEqual({ title: 'Weak Session Token', key: 'weak_token', color: 'var(--color-warning)' });
+        }
+    });
+
+    it('groups deprecated-api-leak findings as informational', () => {
+        const result = categorizeFinding({ ruleId: 'swazz/deprecated-api-leak', level: 'note', message: 'GET /v1/users is marked deprecated' });
+        expect(result).toEqual({ title: 'Deprecated API Still Served', key: 'deprecated_api_leak', color: 'var(--color-info)' });
+    });
+
     it('should categorize reflected-xss finding correctly', () => {
         const finding: AnalysisFinding = {
             ruleId: 'swazz/reflected-xss',

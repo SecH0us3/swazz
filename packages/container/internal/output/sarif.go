@@ -26,7 +26,16 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 	// Collect unique rules and, for Task 64, track which profiles each rule fires on.
 	rulesMap := make(map[string]map[string]any)
 	ruleProfiles := make(map[string]map[string]bool) // ruleID → set of profile strings
+	ruleCWEs := make(map[string]map[string]bool)     // ruleID → CWE IDs its findings carry
 	for _, f := range findings {
+		for _, cwe := range f.CWEIDs {
+			if n, ok := strings.CutPrefix(cwe, "CWE-"); ok && n != "" {
+				if ruleCWEs[f.RuleID] == nil {
+					ruleCWEs[f.RuleID] = make(map[string]bool)
+				}
+				ruleCWEs[f.RuleID][n] = true
+			}
+		}
 		if _, ok := rulesMap[f.RuleID]; !ok {
 			r := map[string]any{
 				"id":                   f.RuleID,
@@ -61,6 +70,14 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 			tags = append(tags, p)
 		}
 		sort.Strings(tags)
+		// One rule can stand for several weaknesses (swazz/weak-token: CWE-613 lifetime, CWE-331
+		// entropy): every CWE its findings carry is tagged, the way Code Scanning reads them.
+		cweTags := make([]string, 0, len(ruleCWEs[id]))
+		for n := range ruleCWEs[id] {
+			cweTags = append(cweTags, "external/cwe/cwe-"+n)
+		}
+		sort.Strings(cweTags)
+		tags = append(tags, cweTags...)
 
 		props, ok := r["properties"].(map[string]any)
 		if !ok {
@@ -285,6 +302,10 @@ func cweForRule(ruleID string) string {
 		return "639"
 	case "swazz/unauthorized-access":
 		return "306"
+	case "swazz/weak-token":
+		return "613"
+	case "swazz/deprecated-api-leak":
+		return "1059"
 	case "swazz/sensitive-data-leak", "swazz/response-size-anomaly":
 		return "200"
 	case "swazz/no-rate-limit":
@@ -332,6 +353,12 @@ func descriptionForRule(ruleID string) string {
 	}
 	if ruleID == "swazz/network-error" {
 		return "Network error during fuzzing"
+	}
+	if ruleID == "swazz/weak-token" {
+		return "Weak session token: JWT without exp, over-long JWT lifetime, or guessable opaque token"
+	}
+	if ruleID == "swazz/deprecated-api-leak" {
+		return "Operation marked deprecated in the OpenAPI spec is still served"
 	}
 	matches := statusCodeRegex.FindStringSubmatch(ruleID)
 	if len(matches) == 2 {

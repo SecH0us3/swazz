@@ -5,7 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useRunHistory, withFallbackNote } from './useRunHistory.js';
+import { useRunHistory, withFallbackNote, getOwaspApiCategories, getCweIds, getOwaspCategories } from './useRunHistory.js';
 import type { ResultSummary } from './useRunner.js';
 
 describe('useRunHistory', () => {
@@ -407,5 +407,23 @@ describe('withFallbackNote', () => {
 
     it('leaves a summary the model wrote as is', () => {
         expect(withFallbackNote({ summary: 'Body', model: 'chrome-gemini-nano (on-device)', simulated: false })).toBe('Body');
+    });
+});
+
+// The fallback taxonomy matches the backend (classifier/owasp.go, owasp_api.go, analyzer).
+describe('taxonomy fallback for weak-token and deprecated-api-leak', () => {
+    it('keeps weak-token under API2 with the CWE of its weakness, on any path', () => {
+        for (const ep of ['/login', '/admin/session', '/config']) {
+            expect(getOwaspApiCategories('swazz/weak-token', 'POST', ep)).toEqual(['API2:2023 Broken Authentication']);
+        }
+        expect(getCweIds('swazz/weak-token', '/admin', 'Location: Set-Cookie "sid" | Token: **** (opaque, 4 chars, ~10-symbol alphabet)')).toEqual(['CWE-331']);
+        expect(getCweIds('swazz/weak-token', '/admin', 'Location: response body field "token" | Token: ey...dA (JWT access token, 120 chars)')).toEqual(['CWE-613']);
+        expect(getOwaspCategories('swazz/weak-token')).toEqual(['A07:2025 Authentication Failures']);
+    });
+
+    it('maps deprecated-api-leak to A02 and CWE-1059', () => {
+        expect(getOwaspCategories('swazz/deprecated-api-leak')).toEqual(['A02:2025 Security Misconfiguration']);
+        expect(getOwaspApiCategories('swazz/deprecated-api-leak')).toEqual(['API9:2023 Improper Assets Management']);
+        expect(getCweIds('swazz/deprecated-api-leak')).toEqual(['CWE-1059']);
     });
 });

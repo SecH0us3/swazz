@@ -64,6 +64,8 @@ func (col *Collector) Add(r *swagger.FuzzResult) {
 			source = "rate_limiting"
 		case af.RuleID == "swazz/bola-idor" || af.RuleID == "swazz/unauthorized-access":
 			source = "access_control"
+		case af.RuleID == "swazz/weak-token" && weakTokenInHeaders(af.Evidence):
+			source = "response_headers"
 		}
 		afOWASP, afOWASPAPI, afCWE := ResolveTaxonomy(&af, r.Method, r.Endpoint)
 		f := &Finding{
@@ -105,4 +107,10 @@ func (col *Collector) keep(f *Finding) {
 	}
 	col.findings = append(col.findings, f)
 	col.defectCounts[defectKey{f.RuleID, f.Method, f.Endpoint}]++
+}
+
+// weakTokenInHeaders reports whether a swazz/weak-token finding's token came in a response
+// header or Set-Cookie (its evidence starts with the location) rather than the body.
+func weakTokenInHeaders(evidence string) bool {
+	return strings.HasPrefix(evidence, "Location: Set-Cookie ") || strings.HasPrefix(evidence, "Location: response header ")
 }

@@ -83,7 +83,7 @@ func (p *Phase) Run(ctx context.Context, results []*swagger.FuzzResult) []*swagg
 	p.ctx.RUnlockConfig()
 
 	for _, res := range results {
-		bodyBytes := responseBodyToBytes(res.ResponseBody)
+		bodyBytes := responseBodyToBytes(res.ReceivedBody())
 		if res.Status >= 200 && res.Status < 300 && len(bodyBytes) > 0 {
 			for _, ep := range endpoints {
 				if ep.Path == res.Endpoint && strings.EqualFold(ep.Method, res.Method) {
@@ -177,7 +177,7 @@ func (p *Phase) Run(ctx context.Context, results []*swagger.FuzzResult) []*swagg
 				return
 			}
 
-			probeBytes := responseBodyToBytes(probeRes.ResponseBody)
+			probeBytes := responseBodyToBytes(probeRes.ReceivedBody()) // as received, not masked
 
 			// Perform AST comparison against baseline
 			if probeRes.Status >= 200 && probeRes.Status < 300 && len(probeBytes) > 0 {
