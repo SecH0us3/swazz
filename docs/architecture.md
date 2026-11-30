@@ -39,6 +39,37 @@ The Cloudflare Worker and Durable Object coordinator the dashboard talks to. It 
 
 See [Usage & Configuration](./usage.md#request-chaining) for configuration details on Auto-Chaining, Adaptive Required Parameter Learning, and File Upload Validation.
 
+## Live Scan Stream: Replay and Resume {#live-scan-stream}
+
+The dashboard follows a scan over a WebSocket (`/api/runs/:id/events`) served by the coordinator's Durable Object. Result payloads are not stored server-side (`scan_events` keeps only their type; findings go to the `findings` table), so the live stream is the only way they reach the dashboard. Its socket is upgraded only after the Worker has checked the ticket and access in D1, which takes seconds while D1 is busy with the runner's events. The runner may already be sending results by then.
+
+The coordinator therefore numbers every message of a run (`seq`, from 1, within a stream `epoch`) and keeps recent ones in memory (`packages/edge/src/coordinator/runStreams.ts`):
+
+- Every message to the dashboard carries `seq` and `epoch`. Progress heartbeats are kept only as the latest one.
+- A connection may name the last message its dashboard took (`?after=<seq>&epoch=<epoch>`). The coordinator registers the socket and replays everything kept after that cursor in one synchronous step, so each message is either replayed or sent live, never neither. A first connection (no cursor) gets everything kept from the start of the run.
+- The first message on every connection is `{"type":"stream","epoch":…,"gap":…}`. `gap` is `true` when some messages after the cursor were no longer kept: the buffer overflowed, or the coordinator restarted, which starts a new epoch. The dashboard then says some live results did not reach it, instead of silently missing them.
+- The dashboard (`packages/web/src/services/streamCursor.ts`) drops any message it already took (same epoch, `seq` not above its cursor), because a replay and the live stream may overlap. It reconnects with its cursor after a drop. It does not end the scan from the API status while an open stream can still deliver the end.
+- Bounds: 5,000 messages and 4 MiB per run, 32 MiB and 64 runs in total. Ended runs are kept for 10 minutes and are evicted first. A run the coordinator has no stream for is told how it ended from D1, after the upgrade, so the upgrade never waits on D1.
+
+Non-goals: the buffer is in memory and does not survive a coordinator restart (the dashboard is told of the gap), and it replays no more than the bounds above.
+
+```mermaid
+sequenceDiagram
+    participant R as Runner
+    participant DO as Coordinator (Durable Object)
+    participant UI as Dashboard
+    R->>DO: result /welcome (seq 1)
+    Note over DO: numbered and kept, no dashboard socket yet
+    UI->>DO: connect /events (upgrade delayed by D1)
+    DO->>UI: stream greeting (gap false)
+    DO->>UI: replay seq 1 /welcome
+    R->>DO: result /users (seq 2)
+    DO->>UI: live seq 2 /users
+    Note over UI: connection drops
+    UI->>DO: connect /events?after=2&epoch=…
+    DO->>UI: greeting, then everything after seq 2
+```
+
 ## OpenAPI Safety Limits & OOM Protection
 
 To protect the fuzzing runner from excessive memory usage (OOM) on very large, dense, or cyclic OpenAPI specifications, Swazz implements the following schema resolution safety mechanisms:

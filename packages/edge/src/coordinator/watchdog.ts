@@ -90,12 +90,9 @@ async function endScan(context: HandlerContext, repo: ScansRepository, runId: st
   await clearScanState(context.state.storage, runId);
   await forgetJobRunner(context.state.storage, runId);
 
-  const message = JSON.stringify({ type: 'error', data: { message: reason } });
-  for (const client of context.stateManager.clients.get(runId) ?? []) {
-    try {
-      client.send(message);
-    } catch { /* the dashboard is gone; it reads the reason when it comes back */ }
-  }
+  // A dashboard that is gone is sent the reason when it comes back (runStreams.ts, connectClient.ts).
+  context.stateManager.streams.publish(runId, { type: 'error', data: { message: reason } }, context.stateManager.clients.get(runId));
+  context.stateManager.streams.ended(runId);
   return true;
 }
 

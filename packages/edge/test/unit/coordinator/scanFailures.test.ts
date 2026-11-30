@@ -54,7 +54,12 @@ function fakeStorage() {
   };
 }
 
-const sent = (ws: any) => ws.send.mock.calls.map((c: any[]) => JSON.parse(c[0]));
+// What the dashboard was told: its stream position (seq, epoch) and the stream's greeting aside
+// (runStreams.test.ts covers those).
+const sent = (ws: any) => ws.send.mock.calls
+  .map((c: any[]) => JSON.parse(c[0]))
+  .filter((m: any) => m.type !== 'stream')
+  .map(({ seq, epoch, ...m }: any) => m);
 
 describe('scan failures reach the dashboard', () => {
   let state: any;
@@ -153,6 +158,52 @@ describe('scan failures reach the dashboard', () => {
     expect(env.FINDINGS_QUEUE.send.mock.calls[0][0].payload).toEqual(expected);
   });
 
+  // The dashboard's socket can take seconds to be upgraded under load while the runner already
+  // reports results: those were sent to no one and missing from Logs (runStreams.ts).
+  it('replays results sent before the dashboard connected, then streams live ones once', async () => {
+    const { handler, stateManager, queueService } = setup();
+    const runner = fakeWs({ activeJobs: ['run-1'] });
+    tagsOf.set(runner, ['runner', 'shared']);
+    stateManager.runners.add(runner);
+    stateManager.jobs.set('run-1', runner);
+    const resultEvent = (id: string, seq: number) => JSON.stringify({
+      type: 'event', runId: 'run-1', exec: 'x1', seq, payload: { type: 'result', data: { id, endpoint: `/${id}` } },
+    });
+    await handler.handleMessage(runner, resultEvent('welcome', 1));
+    await handler.handleMessage(runner, resultEvent('users', 2));
+
+    const connect = async (query = '') => {
+      const server = fakeWs();
+      const OrigPair = (globalThis as any).WebSocketPair;
+      (globalThis as any).WebSocketPair = function () { return { 0: fakeWs(), 1: server }; };
+      try {
+        const res = await new RequestHandler(env, state, stateManager, queueService)
+          .handle(new Request(`http://do/connect-client?runId=run-1${query}`)).catch((e: any) => e);
+        expect(res?.status ?? 101).not.toBe(400);
+      } finally {
+        (globalThis as any).WebSocketPair = OrigPair;
+      }
+      return server;
+    };
+    const dashboard = await connect();
+    // A run the coordinator has a stream of needs no D1 lookup before (or after) the upgrade.
+    expect(repo.getScan).not.toHaveBeenCalled();
+
+    await handler.handleMessage(runner, resultEvent('goods', 3));
+    // The runner replays an event the coordinator already has (after a reconnect): not shown twice.
+    await handler.handleMessage(runner, resultEvent('goods', 3));
+
+    expect(sent(dashboard).map((m: any) => m.data.id)).toEqual(['welcome', 'users', 'goods']);
+    const raw = dashboard.send.mock.calls.map((c: any[]) => JSON.parse(c[0]));
+    expect(raw[0]).toMatchObject({ type: 'stream', gap: false });
+    expect(raw.slice(1).map((m: any) => m.seq)).toEqual([1, 2, 3]);
+
+    // A dashboard reconnecting with its cursor gets only what came after it.
+    await handler.handleMessage(runner, resultEvent('late', 4));
+    const again = await connect(`&after=3&epoch=${raw[1].epoch}`);
+    expect(sent(again).map((m: any) => m.data.id)).toEqual(['late']);
+  });
+
   // A scan that ran for a while and then lost its runner did start: saying it never did is wrong.
   it('gives a stopped scan without a runner a reason that matches how far it got', async () => {
     const { stateManager, queueService } = setup();
@@ -179,6 +230,8 @@ describe('scan failures reach the dashboard', () => {
     try {
       const requests = new RequestHandler(env, state, stateManager, queueService);
       await requests.handle(new Request('http://do/connect-client?runId=run-1')).catch(() => undefined);
+      // The D1 lookup runs after the upgrade, kept alive with waitUntil.
+      await Promise.all(state.waitUntil.mock.calls.map((c: any[]) => c[0]));
     } finally {
       (globalThis as any).WebSocketPair = OrigPair;
     }

@@ -7,11 +7,12 @@
 // dropping, or the scan going quiet. It must never be left looking like it is still running.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { followRun, RUN_STALL_AFTER_MS, RUN_STATUS_CHECK_MS, RUN_MAX_RECONNECTS } from './useRunner.js';
+import { followRun, RUN_STALL_AFTER_MS, RUN_STATUS_CHECK_MS, RUN_MAX_RECONNECTS, RUN_STREAM_GRACE_MS } from './useRunner.js';
 import { useAppStore } from '../store/appStore.js';
 
 class FakeSocket {
     static instances: FakeSocket[] = [];
+    static OPEN = 1;
     static CLOSED = 3;
     readyState = 1;
     onmessage: ((e: { data: string }) => void) | null = null;
@@ -304,6 +305,85 @@ describe('followRun', () => {
             stop();
             await vi.advanceTimersByTimeAsync(0);
             expect(FakeSocket.instances).toHaveLength(0);
+        });
+    });
+
+    // The coordinator numbers the stream and replays what a dashboard missed (runStreams.ts): the
+    // dashboard resumes from its cursor and never shows a result twice.
+    describe('resuming the stream', () => {
+        const result = (id: string, seq: number, epoch = 'ep1') => ({ type: 'result', data: { id }, seq, epoch });
+        const takenIds = () => handlers.onResult.mock.calls.map((c: any[]) => c[0].id);
+
+        it('reconnects from its cursor and drops what a replay repeats', async () => {
+            followRun('r1', '', handlers, wsRef);
+            socket().emit({ type: 'stream', epoch: 'ep1', gap: false });
+            socket().emit(result('welcome', 1));
+            socket().emit(result('users', 2));
+            socket().drop();
+            await vi.advanceTimersByTimeAsync(1000);
+
+            const url = new URL(socket().url);
+            expect(url.searchParams.get('after')).toBe('2');
+            expect(url.searchParams.get('epoch')).toBe('ep1');
+            // The coordinator replays from the cursor; an overlap is dropped.
+            socket().emit({ type: 'stream', epoch: 'ep1', gap: false });
+            socket().emit(result('users', 2));
+            socket().emit(result('goods', 3));
+            socket().emit({ type: 'complete', data: { totalRequests: 3 }, seq: 4, epoch: 'ep1' });
+
+            expect(takenIds()).toEqual(['welcome', 'users', 'goods']);
+            expect(handlers.onComplete).toHaveBeenCalledWith({ totalRequests: 3 });
+            expect(useAppStore.getState().scanIssue).toBeNull();
+        });
+
+        it('reconnects rather than ending the scan from its status when the stream replays', async () => {
+            vi.stubGlobal('fetch', status({ scan: { status: 'completed', summary_stats: '{"totalRequests":2}' } }));
+            followRun('r1', '', handlers, wsRef);
+            socket().emit({ type: 'stream', epoch: 'ep1', gap: false });
+            socket().emit(result('a', 1));
+            socket().drop();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(FakeSocket.instances).toHaveLength(2);
+            expect(handlers.onComplete).not.toHaveBeenCalled();
+
+            socket().open();
+            await vi.advanceTimersByTimeAsync(0);
+            // Still within the grace period: the replay brings the rest, then the end.
+            expect(handlers.onComplete).not.toHaveBeenCalled();
+            socket().emit({ type: 'stream', epoch: 'ep1', gap: false });
+            socket().emit(result('b', 2));
+            socket().emit({ type: 'complete', data: { totalRequests: 2 }, seq: 3, epoch: 'ep1' });
+            expect(takenIds()).toEqual(['a', 'b']);
+            expect(handlers.onComplete).toHaveBeenCalledWith({ totalRequests: 2 });
+            expect(useAppStore.getState().scanIssue).toBeNull();
+        });
+
+        it('ends a completed scan from its status if an open stream stays silent past the grace period', async () => {
+            vi.stubGlobal('fetch', status({ scan: { status: 'completed', summary_stats: '{"totalRequests":1}' } }));
+            followRun('r1', '', handlers, wsRef);
+            socket().open();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(handlers.onComplete).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(RUN_STATUS_CHECK_MS + RUN_STREAM_GRACE_MS);
+            expect(handlers.onComplete).toHaveBeenCalledWith({ totalRequests: 1 });
+        });
+
+        it('says results may be missing when the replay had a gap', () => {
+            followRun('r1', '', handlers, wsRef);
+            socket().emit({ type: 'stream', epoch: 'ep2', gap: true });
+            socket().emit(result('x', 9, 'ep2'));
+            socket().emit({ type: 'complete', data: {}, seq: 10, epoch: 'ep2' });
+            expect(useAppStore.getState().scanIssue).toMatchObject({ level: 'warning', title: 'Some live results did not reach the dashboard' });
+        });
+
+        it('takes a restarted coordinator\'s new numbering', async () => {
+            followRun('r1', '', handlers, wsRef);
+            socket().emit(result('a', 7, 'old'));
+            socket().drop();
+            await vi.advanceTimersByTimeAsync(1000);
+            socket().emit({ type: 'stream', epoch: 'new', gap: true });
+            socket().emit(result('b', 1, 'new'));
+            expect(takenIds()).toEqual(['a', 'b']);
         });
     });
 });

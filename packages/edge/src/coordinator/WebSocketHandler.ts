@@ -309,24 +309,21 @@ export class WebSocketHandler {
             if (ack) this.state.waitUntil(ack);
           }
 
-          const clientSet = this.stateManager.clients.get(runId);
           // The run's unanswered OOB tokens are for the coordinator (oob_pending), not the dashboard.
-          if (clientSet && msg.payload?.type !== 'oob_pending') {
+          // Published whether or not a dashboard is connected yet: one that connects later (or
+          // reconnects) is sent what it missed (runStreams.ts).
+          if (msg.payload?.type !== 'oob_pending') {
             // A runner error ({"error": ...}) has no type of its own; the dashboard needs one to
             // end the scan and show why (see utils/runnerMessages.ts).
             const outMsg = msg.type === 'error'
-              ? JSON.stringify({ type: 'error', data: { message: runnerErrorText(msg.payload) || UNKNOWN_FAILURE } })
-              : JSON.stringify(msg.payload);
-            for (const client of clientSet) {
-              try {
-                client.send(outMsg);
-              } catch (e) {
-                // client closed
-              }
-            }
+              ? { type: 'error', data: { message: runnerErrorText(msg.payload) || UNKNOWN_FAILURE } }
+              : msg.payload;
+            const retention = outMsg?.type === 'progress' ? 'latest' : 'all';
+            this.stateManager.streams.publish(runId, outMsg, this.stateManager.clients.get(runId), retention);
           }
 
           if (shouldCleanup && runId) {
+            this.stateManager.streams.ended(runId);
             this.stateManager.jobs.delete(runId);
             const attachment = ws.deserializeAttachment() as { authenticated?: boolean; activeJobs?: string[]; recentJobs?: string[] } | null || {};
             const activeJobs = attachment.activeJobs ? [...attachment.activeJobs] : [];
