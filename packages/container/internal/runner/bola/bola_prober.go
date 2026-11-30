@@ -343,12 +343,13 @@ func resolveReplayPayload(
 // succeed with 2xx (e.g. a DELETE candidate generated with a dummy UUID to
 // avoid deleting User A's resource beforehand) and the probe succeeded with
 // 2xx on a harvested ID (targetID != ""), the probe is treated as a confirmed
-// match (similarity 1.0).
+// match (similarity 1.0). Both bodies are compared as received (ReceivedBody), not with their
+// weak tokens masked: a masked probe must not look different from the baseline.
 func probeSimilarity(cand, res *swagger.FuzzResult, targetID string) float64 {
 	if (cand.Status < 200 || cand.Status >= 300) && targetID != "" {
 		return 1.0
 	}
-	return bola.CheckSimilarity(responseBodyToBytes(cand.ResponseBody), responseBodyToBytes(res.ResponseBody))
+	return bola.CheckSimilarity(responseBodyToBytes(cand.ReceivedBody()), responseBodyToBytes(res.ReceivedBody()))
 }
 
 // probeIdentity fires one request under a named identity's credentials and

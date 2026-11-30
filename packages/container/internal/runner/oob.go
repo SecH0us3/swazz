@@ -415,7 +415,6 @@ func (r *Runner) reportOOB(ctx *oob.OOBContext, uuid string, in oob.Interaction,
 	finding := oobFinding(ctx, uuid, in, then)
 	res.AnalyzerFindings = []swagger.AnalysisFinding{finding}
 	res.OWASPCategory = finding.OWASPCategory
-	r.maskRunTokens(res)
 
 	// A result like any other: the agent turns it into its wire form (ToSSE) and the CLI's
 	// collector classifies it into the reports. Sent as the wire form itself, the CLI dropped it

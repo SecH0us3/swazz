@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"swazz-engine/internal/logger"
+	"swazz-engine/internal/swagger"
 )
 
 // Event types for SSE streaming.
@@ -89,7 +90,17 @@ func (r *Runner) Unsubscribe(ch chan Event) {
 	}
 }
 
+// Broadcast sends evt to every subscriber. A result is masked first (maskRunTokens): every result
+// of the run leaves through here — the fuzz loop's, the BOLA and differential phases' (whose
+// findings are added after sendRequest masked the response), the session check's, rate-limit and
+// OOB results — so a weak token the run has seen never reaches the stream or a report. A result
+// sendRequest already masked is not written to again.
 func (r *Runner) Broadcast(evt Event) {
+	if evt.Type == EventResult {
+		if res, ok := evt.Data.(*swagger.FuzzResult); ok {
+			r.maskRunTokens(res)
+		}
+	}
 	r.eventQueue.Push(evt)
 }
 

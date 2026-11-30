@@ -577,6 +577,15 @@ type FuzzResult struct {
 	Unmasked *UnmaskedExchange `json:"-"`
 }
 
+// ReceivedBody is the response body as received: Unmasked's when weak tokens were masked in the
+// result, for the phases that compare responses (BOLA, differential), never for a report.
+func (r *FuzzResult) ReceivedBody() any {
+	if r.Unmasked != nil {
+		return r.Unmasked.ResponseBody
+	}
+	return r.ResponseBody
+}
+
 // UnmaskedExchange holds a FuzzResult's fields as they were before weak tokens were masked.
 type UnmaskedExchange struct {
 	Payload        any
