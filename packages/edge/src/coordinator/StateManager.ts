@@ -6,6 +6,7 @@
 import { getRunIdFromTags } from './utils';
 import { isSharedRunnerTags } from './runnerAccess';
 import { DeliveryTracker } from './delivery';
+import { RunStreams } from './runStreams';
 
 // Upper bound on scans one runner holds concurrently. Keeps the socket attachment
 // (activeJobs + recentJobs) well under the 2 KB Durable Object limit and bounds the
@@ -37,6 +38,8 @@ export class StateManager {
   // callback for one may come before its tokens are in D1 (handlers/oob.ts). In memory, bounded.
   oobHandOvers = new Map<string, number>();
   delivery: DeliveryTracker;
+  // Every run's dashboard stream, numbered and kept for replay to late or reconnecting dashboards.
+  streams = new RunStreams();
 
   /** Notes that a run handed OOB tokens over, for oobHandedOverWithin. */
   noteOobHandOver(runId: string, now = Date.now()): void {

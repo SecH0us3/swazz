@@ -9,6 +9,8 @@ import { interpretRunMessage, fetchScanStatus, fetchStreamQuery, UNKNOWN_FAILURE
 describe('interpretRunMessage', () => {
     it('classifies the stream events', () => {
         expect(interpretRunMessage({ type: 'queued' })).toEqual({ kind: 'queued' });
+        expect(interpretRunMessage({ type: 'stream', epoch: 'e', gap: true })).toEqual({ kind: 'stream', gap: true });
+        expect(interpretRunMessage({ type: 'stream', epoch: 'e', gap: 'yes' })).toEqual({ kind: 'stream', gap: false });
         expect(interpretRunMessage({ type: 'result', data: { id: 1 } })).toEqual({ kind: 'result', data: { id: 1 } });
         expect(interpretRunMessage({ type: 'progress', data: { totalRequests: 2 } })).toEqual({ kind: 'progress', stats: { totalRequests: 2 } });
         expect(interpretRunMessage({ type: 'complete', data: { totalRequests: 3 } })).toEqual({ kind: 'complete', stats: { totalRequests: 3 } });
