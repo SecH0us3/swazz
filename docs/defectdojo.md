@@ -87,6 +87,7 @@ Each finding rule in the SARIF report contains a MITRE CWE ID under its properti
 * `swazz/cors-misconfig` ➡️ **CWE-942** (Permissive Cross-Domain Policy with Untrusted Domains)
 * `swazz/csp-missing`, `swazz/csp-unsafe-directive`, `swazz/network-error` ➡️ **CWE-693** (Protection Mechanism Failure)
 * `swazz/crlf-injection`, `swazz/header-injection` ➡️ **CWE-113** (Improper Control of Generation of Code aka 'HTTP Response Splitting')
+* `swazz/open-redirect` ➡️ **CWE-601** (URL Redirection to Untrusted Site ('Open Redirect'))
 * `swazz/reflected-xss` ➡️ **CWE-79** (Improper Neutralization of Input During Web Page Generation)
 * `swazz/rce-leak` ➡️ **CWE-94** (Improper Control of Generation of Code aka 'Code Injection')
 * `swazz/time-based-sqli`, `swazz/sql-error-leak` ➡️ **CWE-89** (Improper Neutralization of Special Elements used in an SQL Command)

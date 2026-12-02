@@ -238,13 +238,13 @@ func EvaluateOWASPAPI(ctx *ClassificationContext) []ClassificationMatch {
 	if ruleID == "swazz/cors-misconfig" || strings.HasPrefix(ruleID, "swazz/csp-") ||
 		strings.HasPrefix(ruleID, "swazz/hsts-") || strings.HasPrefix(ruleID, "swazz/x-frame-") ||
 		strings.HasPrefix(ruleID, "swazz/x-content-type-") || ruleID == "swazz/crlf-injection" ||
-		ruleID == "swazz/header-injection" {
+		ruleID == "swazz/header-injection" || ruleID == "swazz/open-redirect" {
 		matches = append(matches, ClassificationMatch{
 			Category:   "API8:2023 Security Misconfiguration",
 			Standard:   "OWASP_API_2023",
 			Weight:     0.95,
 			Confidence: "HIGH",
-			Reason:     "Insecure security headers, overly permissive CORS, or HTTP header injection",
+			Reason:     "Insecure security headers, overly permissive CORS, HTTP header injection, or an open redirect",
 			CWE:        "CWE-16",
 		})
 	}

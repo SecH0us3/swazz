@@ -84,6 +84,18 @@ describe('findings utility', () => {
         expect(result.key).toBe('crlf_injection');
     });
 
+    it('should categorize swazz/open-redirect rule directly', () => {
+        const finding: AnalysisFinding = {
+            ruleId: 'swazz/open-redirect',
+            level: 'error',
+            message: 'Open redirect: GET /%2fevil.com is redirected to the external host evil.com.'
+        };
+        const result = categorizeFinding(finding);
+        expect(result.color).toBe('var(--color-error)');
+        expect(result.title).toBe('Open Redirect');
+        expect(result.key).toBe('open_redirect');
+    });
+
     it('should categorize swazz/cors-misconfig and swazz/header-injection rules directly', () => {
         const findingCors: AnalysisFinding = {
             ruleId: 'swazz/cors-misconfig',

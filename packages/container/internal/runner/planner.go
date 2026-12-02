@@ -88,11 +88,18 @@ func (r *Runner) calculateTotalPlanned(profiles []swagger.FuzzingProfile) {
 		total += int64(len(endpoints) * burst)
 	}
 
+	// 4. Open-redirect phase probes.
+	openRedirectProbes := len(r.openRedirectProbes())
+	total += int64(openRedirectProbes)
+
 	r.progress.totalPlanned.Store(total)
 
 	totalEP := len(endpoints) + len(profiles)*len(endpoints)
 	if settings.RateLimitCheck {
 		totalEP += len(endpoints)
+	}
+	if openRedirectProbes > 0 {
+		totalEP++
 	}
 	r.progress.totalEndpoints.Store(int32(totalEP)) // #nosec G115
 }

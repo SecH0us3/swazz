@@ -146,6 +146,11 @@ while IFS= read -r file; do
       break
       ;;
 
+    # Open-redirect detection: engine phase/package and the vulnerable demo API it is tested on
+    packages/container/internal/openredirect/*|packages/container/internal/runner/open_redirect_phase*|demo/src/*)
+      SPECS+=("tests/e2e/open-redirect.spec.ts")
+      ;;
+
     # Pure backend container engine, demo, scripts, docs, CI workflows
     packages/container/*|demo/*|scripts/*|*.md|docs/*|.github/*)
       ;;

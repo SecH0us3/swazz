@@ -529,6 +529,8 @@ func (r *Runner) Start(ctx context.Context) error {
 	diffPhase := differential.NewPhase(r)
 	_ = diffPhase.Run(runCtx, candidates)
 
+	r.openRedirectPhase(runCtx)
+
 	r.rateLimitPhase(runCtx)
 
 	// Wait a grace period for late OOB callbacks (a queue worker, a delayed job). Only a run whose

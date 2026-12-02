@@ -326,6 +326,8 @@ func cweForRule(ruleID string) string {
 		return "200"
 	case "swazz/crlf-injection", "swazz/header-injection":
 		return "113"
+	case "swazz/open-redirect":
+		return "601"
 	case "swazz/reflected-xss":
 		return "79"
 	case "swazz/rce-leak":

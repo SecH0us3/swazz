@@ -193,7 +193,7 @@ graph TD
 
 ## 📁 Directory Structure
 - `packages/container/main.go`: CLI and runner-agent entrypoint (`start`, `run-agent`).
-- `packages/container/internal/`: Core Go packages (`agent`, `analyzer`, `autochain`, `bola`, `crawler`, `generator`, `graphql`, `grpc`, `har`, `mcp`, `oob`, `output`, `redact`, `runner`, `safenet`, `security`, `swagger`, `triage`, `wafcheck`, `ws`, etc.).
+- `packages/container/internal/`: Core Go packages (`agent`, `analyzer`, `autochain`, `bola`, `crawler`, `generator`, `graphql`, `grpc`, `har`, `mcp`, `oob`, `openredirect`, `output`, `redact`, `runner`, `safenet`, `security`, `swagger`, `triage`, `wafcheck`, `ws`, etc.).
 - `packages/web/src/`: React 19 UI (`components/`, `hooks/`, `services/`, `store/`, `utils/`).
 - `packages/edge/`: Cloudflare Worker + Durable Object coordinator + D1 migrations.
 - `packages/extension/`: Chrome MV3 extension (`src/`, `tests/`, `build-zip.mjs`).

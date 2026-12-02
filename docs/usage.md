@@ -514,6 +514,39 @@ sudo swazz-engine start --config swazz.config.json \
 - A scan keeps at most 50,000 unanswered tokens; the oldest are dropped past that. The listeners accept at most 50 HTTP callbacks and 100 DNS queries per second (bursts of 200), and the HTTP listener at most 256 open connections (a connection must send its request within 3 seconds and is closed 5 seconds after it); more are dropped, a connection over the cap closed at once. Drops are counted: the log warns at the first one, and the end-of-scan summary says `N callbacks dropped at the OOB listeners' rate limit or connection cap; OOB results may be incomplete`.
 - See the [threat model](./security_review.md#oob-listener) for what the listener exposes.
 
+## Path-Based Open Redirect Detection ↪️ {#open-redirect}
+
+When the **MALICIOUS** profile is selected and the base URL is `http(s)://`, Swazz runs a short open-redirect phase after the fuzzing, BOLA and differential phases. It sends `GET` probes to the target's own origin with a foreign host smuggled into the path:
+
+| Probe | Typical vulnerable answer |
+| --- | --- |
+| `https://target/%2fevil.com` | `Location: //evil.com/` |
+| `https://target/%2f%2fevil.com` | `Location: ///evil.com/` |
+| `https://target/%5cevil.com` | `Location: /\evil.com/` |
+| `https://target//evil.com/` | `Location: //evil.com/` |
+
+The probes are sent at the origin root, under the base URL's path, and under the static prefix of each spec path (`/files/{name}` → `/files/%2fevil.com`), at most 16 prefixes × 4 variants per run. They carry the scan's global headers and cookies.
+
+A **`swazz/open-redirect`** finding (`error`, CWE-601, OWASP A01:2025 / API8:2023) is reported only when a `3xx` response's `Location`, resolved the way a browser resolves it against the probe URL (leading whitespace stripped, `\` read as `/`), points to `evil.com` or a subdomain of it. A redirect that stays on the target (`Location: /%2fevil.com/`) or goes to any other host (an SSO page) is not a finding. Redirects are never followed, so no request reaches `evil.com`. After the first confirmed redirect the remaining probes are skipped. Probe requests appear under the `OPEN-REDIRECT` profile.
+
+The vulnerable demo API (`demo/`, port 8788 in local dev) has this bug: its trailing-slash normaliser answers `GET /%2fevil.com` with `Location: //evil.com/`. Try it from the CLI:
+
+```bash
+cat > or.config.json <<'JSON'
+{
+  "swagger_urls": ["http://127.0.0.1:8788/swagger.json"],
+  "base_url": "http://127.0.0.1:8788",
+  "settings": { "profiles": ["MALICIOUS"], "iterations_per_profile": 1 }
+}
+JSON
+./swazz-engine start --config or.config.json --allow-private-ips --json report.json --fail-on-severity error
+# exit code 2; report.json holds a swazz/open-redirect finding for GET /%2fevil.com
+```
+
+`tests/e2e/open-redirect.spec.ts` runs the same CLI scan, a scan without MALICIOUS (no probe is sent), and a dashboard scan that shows the **Open Redirect** finding group.
+
+Not covered by this phase: redirects through query or body parameters (`?next=`, `?url=`, left to the fuzz profiles), and `<meta http-equiv="refresh">` or JavaScript redirects in a `200` body.
+
 ## SSRF Protection & Private IP Filtering 🛡️
 
 To prevent Server-Side Request Forgery (SSRF) when Swazz is hosted as a shared remote service (e.g., in a cloud environment or Cloudflare Workers/Pages), Swazz includes built-in private IP filtering.
@@ -673,6 +706,7 @@ When specifying a `"rule_id"` in `swazz.ignore.json`, you can target any of the 
 * **`swazz/stack-trace-leak`**: Leaks of program execution logs or stack traces.
 * **`swazz/sensitive-data-leak`**: Leaks of AWS credentials, JWTs, SSH private keys, or API tokens.
 * **`swazz/crlf-injection`**: Response header splitting vulnerabilities.
+* **`swazz/open-redirect`**: A path-based open redirect — e.g. `https://target/%2fevil.com` answered with `Location: //evil.com/` (CWE-601). See [Path-Based Open Redirect](#open-redirect).
 * **`swazz/cors-misconfig`**: Insecure CORS headers (wildcards or reflected origins).
 * **`swazz/csp-missing`**: Missing Content Security Policy (CSP) header on HTML pages.
 * **`swazz/csp-unsafe-directive`**: Insecure or overly permissive CSP directives (e.g. `'unsafe-inline'`, `'unsafe-eval'`, or wildcard `*`).
