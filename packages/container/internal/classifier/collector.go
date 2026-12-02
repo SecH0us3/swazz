@@ -58,7 +58,8 @@ func (col *Collector) Add(r *swagger.FuzzResult) {
 		switch {
 		case callback && af.RuleID == swagger.OOBInteractionRuleID:
 			source = SourceOOBCallback
-		case strings.HasPrefix(af.RuleID, "swazz/crlf-") || strings.HasPrefix(af.RuleID, "swazz/header-") || af.RuleID == "swazz/crlf-injection":
+		case strings.HasPrefix(af.RuleID, "swazz/crlf-") || strings.HasPrefix(af.RuleID, "swazz/header-") || af.RuleID == "swazz/crlf-injection" ||
+			af.RuleID == "swazz/open-redirect": // the Location header
 			source = "response_headers"
 		case af.RuleID == "swazz/no-rate-limit" || af.RuleID == "swazz/rate-limit-active":
 			source = "rate_limiting"

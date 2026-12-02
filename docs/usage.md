@@ -529,6 +529,22 @@ The probes are sent at the origin root, under the base URL's path, and under the
 
 A **`swazz/open-redirect`** finding (`error`, CWE-601, OWASP A01:2025 / API8:2023) is reported only when a `3xx` response's `Location`, resolved the way a browser resolves it against the probe URL (leading whitespace stripped, `\` read as `/`), points to `evil.com` or a subdomain of it. A redirect that stays on the target (`Location: /%2fevil.com/`) or goes to any other host (an SSO page) is not a finding. Redirects are never followed, so no request reaches `evil.com`. After the first confirmed redirect the remaining probes are skipped. Probe requests appear under the `OPEN-REDIRECT` profile.
 
+The vulnerable demo API (`demo/`, port 8788 in local dev) has this bug: its trailing-slash normaliser answers `GET /%2fevil.com` with `Location: //evil.com/`. Try it from the CLI:
+
+```bash
+cat > or.config.json <<'JSON'
+{
+  "swagger_urls": ["http://127.0.0.1:8788/swagger.json"],
+  "base_url": "http://127.0.0.1:8788",
+  "settings": { "profiles": ["MALICIOUS"], "iterations_per_profile": 1 }
+}
+JSON
+./swazz-engine start --config or.config.json --allow-private-ips --json report.json --fail-on-severity error
+# exit code 2; report.json holds a swazz/open-redirect finding for GET /%2fevil.com
+```
+
+`tests/e2e/open-redirect.spec.ts` runs the same CLI scan, a scan without MALICIOUS (no probe is sent), and a dashboard scan that shows the **Open Redirect** finding group.
+
 Not covered by this phase: redirects through query or body parameters (`?next=`, `?url=`, left to the fuzz profiles), and `<meta http-equiv="refresh">` or JavaScript redirects in a `200` body.
 
 ## SSRF Protection & Private IP Filtering 🛡️

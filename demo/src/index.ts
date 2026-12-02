@@ -1389,6 +1389,25 @@ export default {
         });
       }
 
+      // 7. Path-based open redirect (deliberately vulnerable): a legacy "directory" normaliser
+      // appends the trailing slash to the *decoded* path and echoes it back. GET /%2fevil.com
+      // decodes to "//evil.com" and is answered with "Location: //evil.com/" — a
+      // protocol-relative URL the browser follows to evil.com (swazz/open-redirect, CWE-601).
+      if (method === "GET" && !path.endsWith("/")) {
+        let decoded = path;
+        try {
+          decoded = decodeURIComponent(path);
+        } catch {
+          // malformed escape: leave the path as it is
+        }
+        if (decoded.startsWith("//") || decoded.startsWith("/\\")) {
+          return new Response(null, {
+            status: 301,
+            headers: { ...corsHeaders, Location: decoded + "/" },
+          });
+        }
+      }
+
       return new Response("Not Found", { status: 404, headers: corsHeaders });
 
     } catch (e: any) {

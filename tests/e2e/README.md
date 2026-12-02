@@ -61,3 +61,14 @@ Run the script from the **project root directory**:
 ```bash
 rtk bash tests/e2e/run-e2e.sh
 ```
+
+## CLI Tests Against the Demo API
+
+Most specs drive the dashboard. `open-redirect.spec.ts` also runs the engine as a CLI (`swazz-engine start --config … --json …`) against the demo API on `:8788` and asserts on the JSON report and exit code, the way a CI pipeline uses Swazz. Those tests need only the demo API and a built engine (`run-e2e.sh` builds `packages/container/swazz-engine`; the spec builds it itself when it is missing):
+
+```bash
+rtk npx wrangler dev --port 8788 --cwd demo   # in another terminal
+rtk npx playwright test tests/e2e/open-redirect.spec.ts -g CLI
+```
+
+New CLI checks against a demo vulnerability can follow the same `runCli()` pattern.

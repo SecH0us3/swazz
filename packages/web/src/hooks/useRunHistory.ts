@@ -422,7 +422,7 @@ function classifyResults(rows: ResultSummary[]): ClientFinding[] {
         if (r.analyzerFindings && r.analyzerFindings.length > 0) {
             for (const af of r.analyzerFindings) {
                 let source = 'response_body';
-                if (af.ruleId.startsWith('swazz/crlf-') || af.ruleId.startsWith('swazz/header-') || af.ruleId === 'swazz/crlf-injection') {
+                if (af.ruleId.startsWith('swazz/crlf-') || af.ruleId.startsWith('swazz/header-') || af.ruleId === 'swazz/crlf-injection' || af.ruleId === 'swazz/open-redirect') {
                     source = 'response_headers';
                 } else if (af.ruleId === 'swazz/no-rate-limit' || af.ruleId === 'swazz/rate-limit-active') {
                     source = 'rate_limiting';
