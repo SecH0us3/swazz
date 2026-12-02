@@ -62,6 +62,10 @@ export function categorizeFinding(f: AnalysisFinding, responsePreview?: string):
         color = 'var(--color-error)';
         title = 'CRLF / Header Injection';
         key = 'crlf_injection';
+    } else if (f.ruleId === 'swazz/open-redirect') {
+        color = 'var(--color-error)';
+        title = 'Open Redirect';
+        key = 'open_redirect';
     } else if (f.ruleId === 'swazz/cors-misconfig' || f.ruleId === 'swazz/header-injection') {
         color = 'var(--color-warning)';
         title = 'CORS Misconfiguration';

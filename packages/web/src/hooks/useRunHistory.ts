@@ -295,7 +295,7 @@ export function getOwaspApiCategories(ruleId: string, method?: string, endpoint?
     if (ruleId === 'swazz/oob-interaction' || ruleId === 'swazz/ssrf-out-of-band' || ruleId === 'swazz/ssrf-cloud-metadata') {
         return ['API7:2023 Server Side Request Forgery'];
     }
-    if (ruleId === 'swazz/cors-misconfig' || ruleId.startsWith('swazz/csp-') || ruleId.startsWith('swazz/hsts-') || ruleId.startsWith('swazz/x-frame-') || ruleId.startsWith('swazz/x-content-type-') || ruleId === 'swazz/crlf-injection' || ruleId === 'swazz/header-injection' || ruleId === 'swazz/graphql-introspection' || ruleId === 'swazz/graphql-field-suggestions') {
+    if (ruleId === 'swazz/cors-misconfig' || ruleId.startsWith('swazz/csp-') || ruleId.startsWith('swazz/hsts-') || ruleId.startsWith('swazz/x-frame-') || ruleId.startsWith('swazz/x-content-type-') || ruleId === 'swazz/crlf-injection' || ruleId === 'swazz/header-injection' || ruleId === 'swazz/open-redirect' || ruleId === 'swazz/graphql-introspection' || ruleId === 'swazz/graphql-field-suggestions') {
         if (ruleId === 'swazz/graphql-introspection') {
             return ['API8:2023 Security Misconfiguration', 'API9:2023 Improper Assets Management'];
         }
@@ -367,6 +367,8 @@ export function getOwaspCategories(ruleId: string, method?: string, endpoint?: s
             return ['A07:2025 Authentication Failures'];
         case 'swazz/prototype-pollution':
             return ['A08:2025 Software or Data Integrity Failures'];
+        case 'swazz/open-redirect':
+            return ['A01:2025 Broken Access Control'];
         case 'swazz/sensitive-data-leak':
             return ['A04:2025 Cryptographic Failures', 'A09:2025 Security Logging & Alerting Failures', 'A01:2025 Broken Access Control'];
         case 'swazz/server-header-leak':

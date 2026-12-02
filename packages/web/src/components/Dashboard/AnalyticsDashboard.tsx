@@ -83,6 +83,7 @@ const PRETTY_CATEGORIES: Record<string, string> = {
     'swazz/xxe': 'XXE Injection',
     'swazz/cors': 'CORS Policy',
     'swazz/crlf-injection': 'CRLF Injection',
+    'swazz/open-redirect': 'Open Redirect',
     'swazz/timing-attack': 'Timing Attack',
     'swazz/sensitive-headers': 'Sensitive Headers',
     'swazz/sensitive-query-params': 'Sensitive Query Params',

@@ -26,7 +26,7 @@ func OWASPCategories(ruleID string) []string {
 			"A07:2025 Authentication Failures",
 			"A01:2025 Broken Access Control",
 		}
-	case "swazz/sensitive-data-leak", "swazz/mcp-secret-leak", "swazz/mcp-resource-leak":
+	case "swazz/sensitive-data-leak", "swazz/mcp-secret-leak", "swazz/mcp-resource-leak", "swazz/open-redirect":
 		return []string{"A01:2025 Broken Access Control"}
 	case "swazz/no-rate-limit", "swazz/rate-limit-active", "swazz/response-size-anomaly", "swazz/unvalidated-file-upload":
 		return []string{"A06:2025 Insecure Design"}
