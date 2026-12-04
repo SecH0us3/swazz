@@ -249,7 +249,7 @@ jobs:
 
       - name: Run Trivy vulnerability scanner on Server
         # v0.74.0
-        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
         with:
           image-ref: "ghcr.io/${{ env.REPO_LC }}:${{ env.DOCKER_TAG }}"
           format: "table"
@@ -260,7 +260,7 @@ jobs:
 
       - name: Run Trivy vulnerability scanner on CLI
         # v0.74.0
-        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
         with:
           image-ref: "ghcr.io/${{ env.REPO_LC }}-cli:${{ env.DOCKER_TAG }}"
           format: "table"
