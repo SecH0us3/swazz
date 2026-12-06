@@ -243,3 +243,33 @@ describe('MiscService.proxy', () => {
     ).rejects.toThrow('Response size exceeds limit|413');
   });
 });
+
+describe('MiscService.retest', () => {
+  const payload = { config: { base_url: 'https://a' }, request: { method: 'GET', path: '/x' } };
+  const make = (env: any, limited = false) => {
+    const authRepo = { checkIpRateLimit: vi.fn().mockResolvedValue({ limited }) };
+    return { svc: new MiscService(env, {} as IMiscRepository, authRepo as any), authRepo };
+  };
+  const doEnv = () => {
+    const fetch = vi.fn().mockResolvedValue(new Response('{"verdicts":[]}', { status: 200 }));
+    return { fetch, env: { AUTH_ENABLED: 'true', COORDINATOR_DO: { idFromName: vi.fn(() => 'id'), get: vi.fn(() => ({ fetch })) } } };
+  };
+
+  it('sets the user id itself, so a body cannot choose another tenant\'s runner', async () => {
+    const { fetch, env } = doEnv();
+    const { svc, authRepo } = make(env);
+    const out = await svc.retest({ ...payload, userId: 'victim' } as any, 'alice');
+    expect(out.status).toBe(200);
+    const sent = JSON.parse(await (fetch.mock.calls[0][0] as Request).text());
+    expect(sent.userId).toBe('alice');
+    expect(authRepo.checkIpRateLimit).toHaveBeenCalledWith('retest:user:alice', 30, 60);
+  });
+
+  it('refuses anonymous callers, bad bodies and callers over the rate limit', async () => {
+    const { fetch, env } = doEnv();
+    await expect(make(env).svc.retest(payload, null)).rejects.toThrow('|401');
+    await expect(make(env).svc.retest({ request: {} }, 'alice')).rejects.toThrow('|400');
+    await expect(make(env, true).svc.retest(payload, 'alice')).rejects.toThrow('|429');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

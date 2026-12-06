@@ -49,6 +49,12 @@ const (
 	ProfileMalicious FuzzingProfile = "MALICIOUS"
 )
 
+// ProfileRetest marks a request the dashboard asked a runner to send again (runner.Retest).
+const ProfileRetest FuzzingProfile = "RETEST"
+
+// MaxReplayPayloadBytes caps the full payload a result with a finding carries for a retest.
+const MaxReplayPayloadBytes = 64 * 1024
+
 // SchemaProperty mirrors a JSON Schema property definition.
 type SchemaProperty struct {
 	Type               string                     `json:"type,omitempty"`
@@ -558,10 +564,13 @@ type RequestLog struct {
 // FuzzResult represents the outcome of a single fuzz request.
 // Used internally and in the report output — may contain large payload data.
 type FuzzResult struct {
-	ID               string            `json:"id"`
-	Endpoint         string            `json:"endpoint"`
-	ResolvedPath     string            `json:"resolvedPath"`
-	RequestURI       string            `json:"requestUri,omitempty"` // path + "?" + encoded query actually sent
+	ID           string `json:"id"`
+	Endpoint     string `json:"endpoint"`
+	ResolvedPath string `json:"resolvedPath"`
+	RequestURI   string `json:"requestUri,omitempty"` // path + "?" + encoded query actually sent
+	// Body is the request body as sent (Payload also holds the query when there is no body).
+	// Not serialised; the SSE result carries it as ReplayPayload when there is a finding.
+	Body             any               `json:"-"`
 	Method           string            `json:"method"`
 	Profile          FuzzingProfile    `json:"profile"`
 	Status           int               `json:"status"`
@@ -632,29 +641,36 @@ func (r *FuzzResult) IsOOBCallback() bool {
 // Payload and ResponseBody are replaced with short preview strings (≤200 chars).
 // This prevents the browser from ever receiving megabyte-sized JSON strings.
 type FuzzResultSSE struct {
-	ID                 string            `json:"id"`
-	Endpoint           string            `json:"endpoint"`
-	ResolvedPath       string            `json:"resolvedPath"`
-	RequestURI         string            `json:"requestUri,omitempty"` // path + "?" + encoded query actually sent
-	Method             string            `json:"method"`
-	Profile            FuzzingProfile    `json:"profile"`
-	Status             int               `json:"status"`
-	Duration           int64             `json:"duration"`
-	PayloadSize        int               `json:"payloadSize"`
-	PayloadPreview     string            `json:"payloadPreview,omitempty"`
-	ResponsePreview    string            `json:"responsePreview,omitempty"`
-	Error              string            `json:"error,omitempty"`
-	Timestamp          int64             `json:"timestamp"`
-	Retries            int               `json:"retries"`
-	ResponseSize       int64             `json:"responseSize"`
-	HasHeaderInjection bool              `json:"hasHeaderInjection"`
-	ResponseHeaders    http.Header       `json:"responseHeaders,omitempty"`
-	RequestHeaders     map[string]string `json:"requestHeaders,omitempty"`
-	AnalyzerFindings   []AnalysisFinding `json:"analyzerFindings,omitempty"`
-	Identity           string            `json:"identity,omitempty"`
-	OWASPCategory      []string          `json:"owaspCategory,omitempty"`
-	OWASPAPICategory   []string          `json:"owaspApiCategory,omitempty"`
-	CWEIDs             []string          `json:"cweIds,omitempty"`
+	ID             string         `json:"id"`
+	Endpoint       string         `json:"endpoint"`
+	ResolvedPath   string         `json:"resolvedPath"`
+	RequestURI     string         `json:"requestUri,omitempty"` // path + "?" + encoded query actually sent
+	Method         string         `json:"method"`
+	Profile        FuzzingProfile `json:"profile"`
+	Status         int            `json:"status"`
+	Duration       int64          `json:"duration"`
+	PayloadSize    int            `json:"payloadSize"`
+	PayloadPreview string         `json:"payloadPreview,omitempty"`
+	// ReplayPayload is the request payload in full (as JSON), sent only for a result with a
+	// finding and at most MaxReplayPayloadBytes, so the dashboard can retest exactly what found
+	// it. Nil when the payload is binary or larger.
+	ReplayPayload json.RawMessage `json:"replayPayload,omitempty"`
+	// ReplayPayloadOmitted is set when a result with a finding had a body that ReplayPayload
+	// does not carry (binary, or over the cap), so a retest could not send the same request.
+	ReplayPayloadOmitted bool              `json:"replayPayloadOmitted,omitempty"`
+	ResponsePreview      string            `json:"responsePreview,omitempty"`
+	Error                string            `json:"error,omitempty"`
+	Timestamp            int64             `json:"timestamp"`
+	Retries              int               `json:"retries"`
+	ResponseSize         int64             `json:"responseSize"`
+	HasHeaderInjection   bool              `json:"hasHeaderInjection"`
+	ResponseHeaders      http.Header       `json:"responseHeaders,omitempty"`
+	RequestHeaders       map[string]string `json:"requestHeaders,omitempty"`
+	AnalyzerFindings     []AnalysisFinding `json:"analyzerFindings,omitempty"`
+	Identity             string            `json:"identity,omitempty"`
+	OWASPCategory        []string          `json:"owaspCategory,omitempty"`
+	OWASPAPICategory     []string          `json:"owaspApiCategory,omitempty"`
+	CWEIDs               []string          `json:"cweIds,omitempty"`
 }
 
 // RunStats tracks live statistics during a fuzzing run.

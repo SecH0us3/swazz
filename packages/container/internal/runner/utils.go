@@ -271,6 +271,8 @@ func ToSSE(r *swagger.FuzzResult) *swagger.FuzzResultSSE {
 		}
 	}
 
+	replay, replayOmitted := replayPayload(r.Body, len(findingsCopy) > 0)
+
 	// Determine overall categories for the FuzzResult without mutating r
 	ruleID := classifier.RuleIDForResult(r)
 	overallCategory := classifier.OWASPCategories(ruleID)
@@ -287,30 +289,49 @@ func ToSSE(r *swagger.FuzzResult) *swagger.FuzzResultSSE {
 	}
 
 	return &swagger.FuzzResultSSE{
-		ID:                 r.ID,
-		Endpoint:           r.Endpoint,
-		ResolvedPath:       resolvedPath,
-		RequestURI:         requestURI,
-		Method:             r.Method,
-		Profile:            r.Profile,
-		Status:             r.Status,
-		Duration:           r.Duration,
-		PayloadSize:        r.PayloadSize,
-		PayloadPreview:     previewAny(r.Payload, 200),
-		ResponsePreview:    previewAny(r.ResponseBody, 1024),
-		Error:              r.Error,
-		Timestamp:          r.Timestamp,
-		Retries:            r.Retries,
-		ResponseSize:       r.ResponseSize,
-		HasHeaderInjection: hasHeaderInjection,
-		ResponseHeaders:    sseHeaders,
-		RequestHeaders:     sseRequestHeaders,
-		AnalyzerFindings:   findingsCopy,
-		Identity:           r.Identity,
-		OWASPCategory:      overallCategory,
-		OWASPAPICategory:   overallAPICategory,
-		CWEIDs:             overallCWE,
+		ID:                   r.ID,
+		Endpoint:             r.Endpoint,
+		ResolvedPath:         resolvedPath,
+		RequestURI:           requestURI,
+		Method:               r.Method,
+		Profile:              r.Profile,
+		Status:               r.Status,
+		Duration:             r.Duration,
+		PayloadSize:          r.PayloadSize,
+		PayloadPreview:       previewAny(r.Payload, 200),
+		ReplayPayload:        replay,
+		ReplayPayloadOmitted: replayOmitted,
+		ResponsePreview:      previewAny(r.ResponseBody, 1024),
+		Error:                r.Error,
+		Timestamp:            r.Timestamp,
+		Retries:              r.Retries,
+		ResponseSize:         r.ResponseSize,
+		HasHeaderInjection:   hasHeaderInjection,
+		ResponseHeaders:      sseHeaders,
+		RequestHeaders:       sseRequestHeaders,
+		AnalyzerFindings:     findingsCopy,
+		Identity:             r.Identity,
+		OWASPCategory:        overallCategory,
+		OWASPAPICategory:     overallAPICategory,
+		CWEIDs:               overallCWE,
 	}
+}
+
+// replayPayload returns the request body as JSON for a result with a finding, so the dashboard
+// can retest it. omitted is true when there was a body it cannot carry: binary, not JSON, or
+// more than swagger.MaxReplayPayloadBytes.
+func replayPayload(body any, hasFinding bool) (raw json.RawMessage, omitted bool) {
+	if !hasFinding || isNilValue(body) {
+		return nil, false
+	}
+	if _, isBytes := body.([]byte); isBytes {
+		return nil, true
+	}
+	b, err := json.Marshal(body)
+	if err != nil || len(b) > swagger.MaxReplayPayloadBytes {
+		return nil, true
+	}
+	return b, false
 }
 
 // previewAny serialises any value into a short human-readable string.

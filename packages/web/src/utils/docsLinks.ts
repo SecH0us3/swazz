@@ -29,6 +29,7 @@ export const DOCS = {
     postman: docsUrl('usage', 'postman'),
     graphql: docsUrl('usage', 'graphql'),
     suppressions: docsUrl('usage', 'suppressions'),
+    retest: docsUrl('usage', 'retest'),
     authSequence: docsUrl('usage', 'auth-sequence'),
     requestChaining: docsUrl('usage', 'request-chaining'),
     uiPerformance: docsUrl('usage', 'ui-performance'),

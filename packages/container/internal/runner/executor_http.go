@@ -663,6 +663,7 @@ func (r *Runner) sendRequestUnmasked(
 			Status:          resp.StatusCode,
 			Duration:        duration,
 			Payload:         mergePayload(payload, queryParams),
+			Body:            payload,
 			PayloadSize:     payloadSize,
 			ResponseBody:    respBody,
 			ResponseSize:    responseSize,

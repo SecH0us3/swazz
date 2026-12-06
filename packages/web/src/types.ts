@@ -263,6 +263,10 @@ export interface FuzzResult {
     owaspApiCategory?: string[];
     cweIds?: string[];
     triage?: 'false_positive' | 'ignored' | 'acknowledged' | 'none';
+    /** The request body in full, sent by the engine only for a result with a finding (for a retest). */
+    replayPayload?: unknown;
+    /** The result had a body the engine could not keep for a retest (binary, or over 64 KB). */
+    replayPayloadOmitted?: boolean;
 }
 
 // ─── Live Stats ─────────────────────────────────────────

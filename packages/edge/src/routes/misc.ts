@@ -87,6 +87,25 @@ export function registerMiscRoutes(
     }
   });
 
+  app.post('/api/retest', async (c) => {
+    const services = miscServicesFactory(c.env);
+    try {
+      const userId = await getUserIdFromRequest(c);
+      const payload = await readJsonBody(c);
+      const result = await services.retest(payload, userId);
+      return c.text(result.bodyText, toStatusCode(result.status), { 'Content-Type': 'application/json' });
+    } catch (err: any) {
+      if (err instanceof ValidationError) return c.json({ error: err.message }, err.status);
+      const parts = (err instanceof Error ? err.message : String(err)).split('|');
+      const status = errorStatus(parts[1], 500);
+      if (status >= 500) {
+        console.error(err);
+        return c.json({ error: 'Internal Server Error' }, 500);
+      }
+      return c.json({ error: parts[0] }, status);
+    }
+  });
+
   app.post('/api/telemetry/scans/increment', async (c) => {
     const services = miscServicesFactory(c.env);
     let yyMm: string | undefined;

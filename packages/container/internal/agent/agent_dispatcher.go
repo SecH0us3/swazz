@@ -91,6 +91,7 @@ type AgentDispatcher struct {
 	stopPump     chan struct{}
 	closeOnce    sync.Once
 	parseReqSem  chan struct{}
+	retestSem    chan struct{}
 	delivery     *deliveryLog
 	sendMu       sync.Mutex
 
@@ -114,6 +115,7 @@ func NewAgentDispatcher(coordinatorURL, token string, disableTelemetry bool, out
 		outbox:           newOutbox(),
 		activeRunners:    make(map[string]*runner.Runner),
 		parseReqSem:      make(chan struct{}, 10),
+		retestSem:        make(chan struct{}, maxConcurrentRetests),
 		delivery:         newDeliveryLog(),
 		exit:             os.Exit,
 		stopPump:         make(chan struct{}),
@@ -388,6 +390,8 @@ func (d *AgentDispatcher) Dispatch(ctx context.Context, wsMsg WSMessageIn) {
 		d.handleJobCommand(wsMsg)
 	case "parse_request":
 		d.handleParseRequest(wsMsg)
+	case "retest_request":
+		d.handleRetestRequest(wsMsg)
 	case "ack":
 		d.delivery.ack(wsMsg.RunID, wsMsg.Exec, wsMsg.Seq)
 	default:

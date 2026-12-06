@@ -30,6 +30,7 @@ describe('Misc Routes', () => {
     mockServices = {
       proxy: vi.fn(),
       parseSpec: vi.fn(),
+      retest: vi.fn(),
     };
 
     const mockFactory = () => mockServices as IMiscService;
@@ -93,6 +94,27 @@ describe('Misc Routes', () => {
 
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: 'Anonymous limit reached' });
+    });
+  });
+
+  describe('POST /api/retest', () => {
+    it('passes the runner answer through with the caller as the user', async () => {
+      (mockServices.retest as any).mockResolvedValue({ status: 200, bodyText: JSON.stringify({ verdicts: [] }) });
+      const payload = { config: { base_url: 'https://a' }, request: { method: 'GET', path: '/x' } };
+      const res = await app.request('/api/retest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ verdicts: [] });
+      expect(mockServices.retest).toHaveBeenCalledWith(payload, 'user_123');
+    });
+
+    it('maps service errors to their status', async () => {
+      (mockServices.retest as any).mockRejectedValue(new Error('Rate limit exceeded|429'));
+      const res = await app.request('/api/retest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      expect(res.status).toBe(429);
     });
   });
 

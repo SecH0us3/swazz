@@ -33,6 +33,7 @@ export interface IMiscService {
     ip: string,
     isWebRequest: boolean
   ): Promise<{ status: number; bodyText: string }>;
+  retest(payload: unknown, userId: string | null): Promise<{ status: number; bodyText: string }>;
   incrementGlobalScanCount(yyMm: string): Promise<void>;
   getGlobalScanCount(): Promise<{ total: number; monthly: Record<string, number> }>;
 }
@@ -250,6 +251,34 @@ export class MiscService implements IMiscService {
       status: res.status,
       bodyText: resText
     };
+  }
+
+  /**
+   * Sends one finding's request to the caller's runner to be sent again (coordinator /retest).
+   * userId is set here, never taken from the body, so a caller cannot pick another tenant's runner.
+   */
+  async retest(payload: unknown, userId: string | null): Promise<{ status: number; bodyText: string }> {
+    const authDisabled = String(this.env.AUTH_ENABLED) === 'false';
+    if (!userId && !authDisabled) {
+      throw new Error('Unauthorized|401');
+    }
+    const p = payload as { config?: unknown; request?: unknown } | null;
+    if (!p || typeof p !== 'object' || !p.config || typeof p.config !== 'object' || !p.request || typeof p.request !== 'object') {
+      throw new Error('Missing config or request|400');
+    }
+    if (userId) {
+      const rateLimit = await this.authRepo.checkIpRateLimit(`retest:user:${userId}`, 30, 60);
+      if (rateLimit.limited) {
+        throw new Error('Rate limit exceeded|429');
+      }
+    }
+    const id = this.env.COORDINATOR_DO.idFromName('global-coordinator');
+    const stub = this.env.COORDINATOR_DO.get(id);
+    const res = await stub.fetch(new Request('http://internal/retest', {
+      method: 'POST',
+      body: JSON.stringify({ config: p.config, request: p.request, userId: userId || '' }),
+    }));
+    return { status: res.status, bodyText: await res.text() };
   }
 
   async incrementGlobalScanCount(yyMm: string): Promise<void> {
