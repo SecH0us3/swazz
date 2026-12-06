@@ -170,6 +170,23 @@ describe('WebSocketHandler', () => {
     expect(mockWs.close).toHaveBeenCalledWith(1008, 'Authentication failed');
   });
 
+  it('routes a retest_result only from the runner the retest went to', async () => {
+    mockState.getTags.mockReturnValue(['runner']);
+    const stateManager = new StateManager(mockState);
+    const handler = new WebSocketHandler(mockEnv, mockState, stateManager, new QueueService(mockEnv, mockState, stateManager));
+    const mockResolve = vi.fn();
+    stateManager.pendingRetests.set('rt-1', mockResolve);
+    stateManager.pendingRetestRunners.set('rt-1', { other: true } as any);
+
+    await handler.handleMessage(mockWs, JSON.stringify({ type: 'retest_result', reqId: 'rt-1', payload: { verdicts: [] } }));
+    expect(mockResolve).not.toHaveBeenCalled();
+
+    stateManager.pendingRetestRunners.set('rt-1', mockWs);
+    await handler.handleMessage(mockWs, JSON.stringify({ type: 'retest_result', reqId: 'rt-1', payload: { status: 200, verdicts: [] } }));
+    expect(mockResolve).toHaveBeenCalledTimes(1);
+    expect((mockResolve.mock.calls[0][0] as Response).status).toBe(200);
+  });
+
   it('ignores a parse_result from a runner the request was not sent to', async () => {
     mockState.getTags.mockReturnValue(['runner']);
     const stateManager = new StateManager(mockState);

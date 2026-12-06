@@ -97,6 +97,8 @@ export interface ResultSummary {
     owaspApiCategory?: string[];
     cweIds?: string[];
     triage?: 'false_positive' | 'ignored' | 'acknowledged' | 'none';
+    replayPayload?: unknown;
+    replayPayloadOmitted?: boolean;
 }
 
 export function toSummary(r: any): ResultSummary {
@@ -126,6 +128,8 @@ export function toSummary(r: any): ResultSummary {
         owaspApiCategory: r.owaspApiCategory || [],
         cweIds: r.cweIds || [],
         triage: r.triage,
+        replayPayload: r.replayPayload,
+        replayPayloadOmitted: r.replayPayloadOmitted || undefined,
     };
 }
 

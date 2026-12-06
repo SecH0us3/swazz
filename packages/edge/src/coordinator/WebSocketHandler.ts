@@ -13,6 +13,7 @@ import { isVersionOutdated, getPublicKeyFromTags, getRunIdFromTags, markScanFini
 import { resumeRuns } from './resume';
 import { logError, logWarn } from '../../../common/logging/logger';
 import { runnerErrorText, redactRunnerLogText, UNKNOWN_FAILURE } from '../utils/runnerMessages';
+import { resolveRetest } from './handlers/retest';
 
 export class WebSocketHandler {
   constructor(
@@ -104,6 +105,12 @@ export class WebSocketHandler {
       try {
         const msg = JSON.parse(messageStr);
         
+        if (msg.type === 'retest_result') {
+          // Only the runner the retest was sent to may answer it (handlers/retest.ts).
+          resolveRetest(this.stateManager, ws, msg);
+          return;
+        }
+
         if (msg.type === 'parse_result') {
           // Only the runner the request was sent to may answer it; anything else is ignored.
           if (this.stateManager.pendingParseRunners.get(msg.reqId) !== ws) {

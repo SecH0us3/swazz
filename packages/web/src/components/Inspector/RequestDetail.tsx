@@ -15,6 +15,7 @@ import { aiFallbackNote } from '../../services/chromeAiService.js';
 import { tokenizeCode } from '../../utils/syntaxHighlight.js';
 import { FormattedMarkdown } from '../Shared/FormattedMarkdown.js';
 import { AiEngineInfoModal } from '../Shared/AiEngineInfoModal.js';
+import { useRetest, RetestButton, RetestResults } from './RetestPanel.js';
 
 function tryParseEmbeddedJson(val: any): any {
     if (val === null || val === undefined) return val;
@@ -225,6 +226,7 @@ export function RequestDetail({
     const [viewMode, setViewMode] = useState<'raw' | 'diff'>('diff');
     const [subTab, setSubTab] = useState<'body' | 'query' | 'headers'>('body');
     const hasFindings = result.analyzerFindings && result.analyzerFindings.length > 0;
+    const retest = useRetest(result, config);
     const [mainTab, setMainTab] = useState<'findings' | 'request' | 'poc'>('request');
     const [pocLang, setPocLang] = useState<'curl' | 'python' | 'typescript' | 'go'>('curl');
     const [pocMode, setPocMode] = useState<'template' | 'adaptive'>('template');
@@ -631,12 +633,15 @@ export function RequestDetail({
                             }
                             return null;
                         })()}
+                        {hasFindings && <RetestButton retest={retest} />}
                         <button id="btn-replay" className="btn btn-primary" onClick={handleReplay} disabled={isReplaying}>
                             {isReplaying ? '↺ Sending...' : '↺ Replay'}
                         </button>
                         <button className="btn btn-icon" onClick={onClose} aria-label="Close" title="Close (Esc)">✕</button>
                     </div>
                 </div>
+
+                <RetestResults retest={retest} />
 
                 <div className="tabs-header request-detail-main-tabs" role="tablist">
                     <button 

@@ -193,6 +193,14 @@ test.describe('BOLA / Multi-Identity vulnerability testing E2E Test', () => {
     const closeBtn = page.locator('button[aria-label="Close"]');
     await expect(closeBtn).toBeVisible({ timeout: TIMEOUTS.DEFAULT });
 
+    // 8. Retest the finding through the runner: the demo is still vulnerable, so it reproduces.
+    const retestBtn = page.getByTestId('btn-retest');
+    await expect(retestBtn).toBeEnabled({ timeout: TIMEOUTS.DEFAULT });
+    await retestBtn.click();
+    const retestResults = page.getByTestId('retest-results');
+    await expect(retestResults).toBeVisible({ timeout: TIMEOUTS.DEFAULT });
+    await expect(retestResults.getByTestId('retest-verdict-reproduced').first()).toBeVisible({ timeout: TIMEOUTS.DEFAULT });
+
     // Close the inspector panel
     await closeBtn.click();
   });

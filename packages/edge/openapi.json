@@ -691,6 +691,97 @@
         }
       }
     },
+    "/api/retest": {
+      "post": {
+        "summary": "Retest a finding",
+        "description": "Sends one result's request to the caller's own runner (or a shared runner) to be sent again with the project's current credentials, and returns a verdict per finding: reproduced, not_reproduced, inconclusive or not_retestable. Limited to 30 requests per minute per user.",
+        "tags": [
+          "Specification"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "config",
+                  "request"
+                ],
+                "properties": {
+                  "config": {
+                    "type": "object",
+                    "description": "base_url, global_headers, cookies, settings, auth_sequence, auth_identities and security of the project"
+                  },
+                  "request": {
+                    "type": "object",
+                    "required": [
+                      "method",
+                      "path",
+                      "ruleIds"
+                    ],
+                    "properties": {
+                      "method": {
+                        "type": "string"
+                      },
+                      "endpoint": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string",
+                        "description": "Path relative to base_url, with the query string sent"
+                      },
+                      "payload": {
+                        "description": "Request body as JSON"
+                      },
+                      "headers": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "identity": {
+                        "type": "string",
+                        "description": "User A (default), an auth_identities name or display name, or Anonymous"
+                      },
+                      "ruleIds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The retest's status, duration, response preview, findings and verdicts"
+          },
+          "400": {
+            "description": "Missing config or request"
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          },
+          "502": {
+            "description": "The runner could not run the retest"
+          },
+          "503": {
+            "description": "No runner is connected"
+          },
+          "504": {
+            "description": "The runner did not answer in time"
+          }
+        }
+      }
+    },
     "/api/telemetry/scans/increment": {
       "post": {
         "summary": "Increment global scan count",

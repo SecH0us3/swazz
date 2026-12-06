@@ -11,6 +11,7 @@ import { SseHandler, SseSendHandler, SseOwnerHandler } from './handlers/sse';
 import { RevokeUserHandler } from './handlers/users';
 import { DispatchHandler, CommandHandler, StartRunHandler, ControlRunHandler } from './handlers/jobs';
 import { ParseHandler } from './handlers/parse';
+import { RetestHandler } from './handlers/retest';
 import { RunnersHandler, RestartRunnerHandler, ConnectRunnerHandler } from './handlers/runners';
 import { ConnectClientHandler } from './handlers/connectClient';
 import { OobHandler } from './handlers/oob';
@@ -33,6 +34,7 @@ export class RequestHandler {
       ['/dispatch', new DispatchHandler()],
       ['/command', new CommandHandler()],
       ['/parse', new ParseHandler()],
+      ['/retest', new RetestHandler()],
       ['/start-run', new StartRunHandler()],
       ['/control-run', new ControlRunHandler()],
       ['/runners', new RunnersHandler()],

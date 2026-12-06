@@ -32,6 +32,9 @@ export class StateManager {
   pendingParseUrls = new Map<string, string>();
   // The runner each parse request went to; only that runner may answer it.
   pendingParseRunners = new Map<string, WebSocket>();
+  // Retests waiting for their runner's retest_result, and the runner each went to (handlers/retest.ts).
+  pendingRetests = new Map<string, (r: Response) => void>();
+  pendingRetestRunners = new Map<string, WebSocket>();
   // MCP SSE connections, each with the user who opened it (handlers/sse.ts).
   sseStreams = new Map<string, { controller: ReadableStreamDefaultController; userId: string }>();
   // Runs that handed their unanswered OOB tokens over lately (run id -> when), oldest first: a

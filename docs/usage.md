@@ -648,6 +648,25 @@ An operation the OpenAPI/Swagger spec marks `deprecated: true` that the server s
 
 ---
 
+## Retesting a finding {#retest}
+
+After a fix, open the finding in the Request Inspector and press **⟳ Retest**. Your runner sends the same request once more — method, path, query, full body and non-credential headers — and runs the same analyzers on the new response. Each finding of that result gets a verdict:
+
+| Verdict | Meaning |
+|---|---|
+| **Still reproduces** | The analyzer reported the finding again, or (for access-control findings) the identity still gets a `2xx` that is not a refusal. |
+| **Not reproduced** | The target answered and the finding was not reported; for access-control findings, the identity is now refused (`401`/`403`/`404`, or a `2xx` whose body is a refusal). |
+| **Inconclusive** | The request failed, the target answered `429`/`503`, or it refused the credentials (`401`/`403`) or answered `404` (the resource may have been deleted since the scan) for a finding that is not about access control — a refused request never reaches the code that had the flaw, so it is never counted as fixed. Also when the identity cannot sign in. |
+| **Needs a full scan** | Findings that a scan phase builds from many requests (time-based injection, rate limits, OOB callbacks, upload follow-ups, open redirects, response-size anomalies, deprecated APIs) cannot be shown gone by one request. Run the scan again. |
+
+**Credentials are the project's current ones**, not the ones stored with the result (tokens expire): a result sent as *User A* uses the global headers and cookies after the [auth sequence](#auth-sequence); one sent as another identity uses that `auth_identities` entry (and its own auth sequence); *Anonymous* sends none of the [auth headers and cookies](#project-settings). The retest never follows uploads or chains requests: it sends exactly one request (plus the sign-in).
+
+**What the scan keeps.** The engine sends a result's full body to the dashboard only when the result has a finding, and only up to 64 KB of JSON; a binary or larger body is not kept, and such a result cannot be retested. Results from scans made before this feature have no body and are only retestable when the request had none.
+
+**Where it runs.** The retest goes through the coordinator to **your own runner** (or an operator's shared runner, as for spec imports), never another user's, and only that runner can answer it. It uses the scan's SSRF policy (private addresses are refused unless *Allow private IPs* is on). With no runner connected, the dashboard says so. Only HTTP results can be retested (not gRPC, WebSocket or MCP). Retests are limited to 30 per minute per user.
+
+---
+
 ## Managing False Positives & Suppressions 🙈 {#suppressions}
 
 To reduce noise and manage false positives in automated CI/CD pipelines, Swazz supports suppressions via ignore rules.
