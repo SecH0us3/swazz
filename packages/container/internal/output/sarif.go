@@ -302,6 +302,8 @@ func cweForRule(ruleID string) string {
 		return "639"
 	case "swazz/unauthorized-access":
 		return "306"
+	case "swazz/bfla":
+		return "285"
 	case "swazz/weak-token":
 		return "613"
 	case "swazz/deprecated-api-leak":
@@ -355,6 +357,9 @@ func descriptionForRule(ruleID string) string {
 	}
 	if ruleID == "swazz/network-error" {
 		return "Network error during fuzzing"
+	}
+	if ruleID == "swazz/bfla" {
+		return "Broken Function Level Authorization: a lower-privileged identity called a privileged function"
 	}
 	if ruleID == "swazz/weak-token" {
 		return "Weak session token: JWT without exp, over-long JWT lifetime, or guessable opaque token"

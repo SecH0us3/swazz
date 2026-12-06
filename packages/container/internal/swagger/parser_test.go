@@ -755,3 +755,31 @@ func TestParseSpec_Deprecated(t *testing.T) {
 	require.Len(t, yr.Endpoints, 1)
 	assert.True(t, yr.Endpoints[0].Deprecated)
 }
+
+func TestParseSpec_TagsAndSecurityScopes(t *testing.T) {
+	t.Parallel()
+	specRaw := `{
+		"openapi": "3.0.0",
+		"security": [{"oauth": ["read:users"]}],
+		"paths": {
+			"/users": {
+				"get": {"tags": ["Users", 7, ""], "responses": {"200": {"description": "OK"}}},
+				"delete": {"tags": ["Admin"], "security": [{"oauth": ["users:admin", "read:users"]}, {"key": []}], "responses": {"204": {"description": "OK"}}}
+			},
+			"/health": {
+				"get": {"security": [], "responses": {"200": {"description": "OK"}}}
+			}
+		}
+	}`
+	result, err := ParseSpec(json.RawMessage(specRaw))
+	require.NoError(t, err)
+	byOp := map[string]EndpointConfig{}
+	for _, ep := range result.Endpoints {
+		byOp[ep.Method+" "+ep.Path] = ep
+	}
+	assert.Equal(t, []string{"Users"}, byOp["GET /users"].Tags, "non-string and empty tags are skipped")
+	assert.Equal(t, []string{"read:users"}, byOp["GET /users"].SecurityScopes, "the top-level security applies")
+	assert.Equal(t, []string{"Admin"}, byOp["DELETE /users"].Tags)
+	assert.Equal(t, []string{"read:users", "users:admin"}, byOp["DELETE /users"].SecurityScopes, "the operation's own security replaces the top-level one")
+	assert.Empty(t, byOp["GET /health"].SecurityScopes, "security: [] makes the operation public")
+}

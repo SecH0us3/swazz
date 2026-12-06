@@ -12,6 +12,7 @@ import type { SwazzConfig, SwazzSettings, Dictionary, FuzzingProfile } from '../
 import { DEFAULT_SETTINGS } from '../types.js';
 import { useAppStore } from '../store/appStore.js';
 import { stripJSONC } from '../utils/jsonc.js';
+import { KNOWN_ROLES, denyPatternError, isKnownRole } from '../utils/accessRoles.js';
 import { showToast } from './useToast.js';
 
 const STORAGE_KEY = 'swazz:config';
@@ -72,6 +73,9 @@ export function validateConfig(config: any): void {
         if (s.profiles !== undefined && !Array.isArray(s.profiles)) {
             throw new Error('settings.profiles must be an array');
         }
+        if (s.primary_identity_role !== undefined && s.primary_identity_role !== '' && (typeof s.primary_identity_role !== 'string' || !isKnownRole(s.primary_identity_role))) {
+            throw new Error(`settings.primary_identity_role must be one of: ${KNOWN_ROLES.join(', ')}`);
+        }
         if (s.bola_similarity_threshold !== undefined && typeof s.bola_similarity_threshold !== 'number') {
             throw new Error('settings.bola_similarity_threshold must be a number');
         }
@@ -123,6 +127,20 @@ export function validateConfig(config: any): void {
     }
     if (config.auth_identities !== undefined && (typeof config.auth_identities !== 'object' || config.auth_identities === null)) {
         throw new Error('auth_identities must be an object');
+    }
+    for (const [name, identity] of Object.entries(config.auth_identities || {}) as [string, any][]) {
+        if (identity?.role !== undefined && identity.role !== '' && (typeof identity.role !== 'string' || !isKnownRole(identity.role))) {
+            throw new Error(`auth_identities.${name}.role must be one of: ${KNOWN_ROLES.join(', ')}`);
+        }
+        if (identity?.deny !== undefined) {
+            if (!Array.isArray(identity.deny) || identity.deny.some((p: unknown) => typeof p !== 'string')) {
+                throw new Error(`auth_identities.${name}.deny must be an array of strings`);
+            }
+            for (const p of identity.deny as string[]) {
+                const err = denyPatternError(p);
+                if (err) throw new Error(`auth_identities.${name}.deny: "${p}": ${err}`);
+            }
+        }
     }
     if (config.security !== undefined) {
         if (typeof config.security !== 'object' || config.security === null) {

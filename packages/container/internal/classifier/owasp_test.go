@@ -178,3 +178,37 @@ func TestGrpcAndMcpRulesAreClassified(t *testing.T) {
 		}
 	}
 }
+
+func TestBFLATaxonomy(t *testing.T) {
+	explicit := EvaluateOWASPAPI(&ClassificationContext{
+		RuleID: "swazz/bfla", Method: "DELETE", Endpoint: "/users/{id}",
+		Evidence: "Identity: User B (role user), Endpoint: DELETE /users/1, Status: 204, Reason: deny rule DELETE /users/** (Similarity: 0.10)",
+	})
+	inferred := EvaluateOWASPAPI(&ClassificationContext{
+		RuleID: "swazz/bfla", Method: "GET", Endpoint: "/admin/users",
+		Evidence: "Identity: User B (role user), Endpoint: GET /admin/users, Status: 200, Reason: privileged path /admin/users (Similarity: 0.97)",
+	})
+	for name, ms := range map[string][]ClassificationMatch{"explicit": explicit, "inferred": inferred} {
+		var api5 *ClassificationMatch
+		for i := range ms {
+			if ms[i].Category == "API5:2023 Broken Function Level Authorization" {
+				api5 = &ms[i]
+			}
+		}
+		if assert.NotNil(t, api5, name) {
+			assert.Equal(t, "CWE-285", api5.CWE, name)
+		}
+	}
+	assert.Equal(t, "CERTAIN", findCategory(explicit, "API5:2023 Broken Function Level Authorization").Confidence)
+	assert.Equal(t, "HIGH", findCategory(inferred, "API5:2023 Broken Function Level Authorization").Confidence)
+	assert.Equal(t, []string{"A01:2025 Broken Access Control"}, OWASPCategories("swazz/bfla"))
+}
+
+func findCategory(ms []ClassificationMatch, cat string) ClassificationMatch {
+	for _, m := range ms {
+		if m.Category == cat {
+			return m
+		}
+	}
+	return ClassificationMatch{}
+}

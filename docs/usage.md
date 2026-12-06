@@ -203,6 +203,7 @@ Unknown keys are ignored, so a misspelled key silently falls back to its default
   - **`iterations_per_profile`**: (Integer) Number of fuzzing iterations to run per profile. It is a floor: the `MALICIOUS` profile always runs as many iterations as its enabled payload categories need for every payload to reach a parameter once, followed by the security-header iterations (`Referer`, `X-Forwarded-For`, `Origin`, `Host`, …). With the default categories that is **145 iterations per endpoint with parameters when an OOB server is set** (137 body + 8 security-header) and **140 without one** (132 + 8), up from 93 before the security-header iterations were counted (they never ran then). With active parameter fuzzing the body iterations are repeated for each parameter. An endpoint with **no parameters** runs only its **8 security-header iterations** (it used to send the same empty request 93 times, then 137, before them).
   - **`timeout_ms`**: (Integer) Request timeout limit in milliseconds.
   - **`bola_similarity_threshold`**: (Float) Threshold ratio for BOLA detection. Default is `0.85`.
+  - **`primary_identity_role`**: (String) Role of the main credentials (global headers and cookies) for the [BFLA check](#bfla): one of `guest`, `user`, `editor`, `manager`, `admin`, `owner` (or a synonym listed there). Empty (the default) means the main credentials are the most privileged.
   - **`time_anomaly_threshold_ms`**: (Integer) Threshold in milliseconds for detecting response time anomalies. Default is `4000`.
   - **`oob_server_url`**: (String) Where out-of-band (OOB) payloads call back, for confirming blind SSRF, blind XXE, blind command injection and blind XSS. Default is `""`: with no server, no OOB payload is sent at all and the scan log says OOB detection is **off**, so a clean scan is not read as "no blind SSRF". Dashboard scans call back to the coordinator automatically; a CLI scan uses `--oob-listen` (which sets this). A server whose callbacks the scan does not receive (an interactsh or Burp Collaborator URL, say) still gets the payloads, and the log warns that swazz cannot confirm them. When callbacks go to the coordinator, one that arrives after the scan has ended is still added to that scan's findings as `swazz/oob-interaction`, for up to 7 days; the 2,000 most recent unanswered tokens of a scan are kept. Reports, exports and webhooks produced when the scan ended do not include it. See [Blind SSRF & Out-of-Band Detection](#oob-detection).
   - **`waf_check_enabled`**: (Boolean) If `true`, runs pre-scan domain WAF fingerprinting via `waf.secmy.app` before initiating fuzzing. The detected WAF type, confidence score, and bypass techniques are saved in the scan record and displayed in report summaries. Default is `true` (opt-out).
@@ -602,6 +603,42 @@ For unsafe HTTP write requests (`POST`, `PUT`, `PATCH`, `DELETE`), Swazz dynamic
 2. **Injection**: Before executing an unsafe request, Swazz automatically:
    - Overwrites or inserts CSRF headers matching `X-CSRF-Token`, `X-XSRF-Token`, or any customized headers containing `csrf`/`xsrf` with the latest extracted token.
    - Updates any keys containing `csrf` or `xsrf` in the request payload body (for JSON and url-encoded forms) with the fresh active token.
+
+## Broken Function Level Authorization (BFLA) {#bfla}
+
+BFLA (OWASP API5:2023, CWE-285) is a lower-privileged caller reaching a function meant for a higher role: a regular user calling `DELETE /admin/users/{id}`, or changing someone's role with `PUT /users/{id}/roles`. BOLA asks *whose object* you can reach; BFLA asks *which function* you can call.
+
+The check rides on the access-control phase (`bola_testing`), which already replays every authenticated request under each identity in `auth_identities` and anonymously. It sends **no requests of its own**: roles and deny patterns only decide how a probe the phase already sent is reported. Give the identities roles, and optionally list what each one must not call:
+
+```json
+{
+  "settings": { "bola_testing": true, "primary_identity_role": "admin" },
+  "auth_identities": {
+    "userB": {
+      "headers": { "Authorization": "Bearer <regular user token>" },
+      "role": "user",
+      "deny": ["/admin/**", "DELETE /users/*", "PUT /users/{id}/roles"]
+    }
+  }
+}
+```
+
+A 2xx from an identity's probe is reported as **`swazz/bfla`** when either:
+
+| How | When | Level |
+|---|---|---|
+| **Explicit** | The request matches one of the identity's `deny` patterns. The response does not have to match the main credentials' one: getting in is the finding. | `error` |
+| **Inferred** | The identity's `role` ranks below `primary_identity_role`, the operation looks administrative — its path (`/admin`, `/internal`, `/manage`, `/system`, `/roles`, `/permissions`, …), its `operationId` (`adminDeleteUser`), an OpenAPI tag (`Admin`, `User Management`) or an OAuth scope it requires (`users:admin`, `write:all`) — and the response is as similar to the main credentials' as a BOLA finding needs (`bola_similarity_threshold`). | `warning` |
+
+A 2xx whose body reads as a refusal (`{"error":"Forbidden"}`, "permission denied", "insufficient privileges") is not reported, nor is an HTML page where the main credentials got something else (a single-page app answering every path with its `index.html`). A BFLA replaces the BOLA or tenant-isolation finding that probe would otherwise have produced.
+
+- **Roles**, lowest to highest: `guest` (`viewer`, `readonly`) · `user` (`member`, `customer`) · `editor` (`support`) · `manager` (`moderator`, `staff`) · `admin` (`administrator`) · `owner` (`superadmin`, `superuser`, `root`). Identities of the same rank are left to BOLA. An identity without a role gets only the explicit check.
+- **Deny patterns** are `[METHOD] /path`. The method is optional. `*` matches one path segment, a trailing `/**` matches any depth (`/admin/**` covers `/admin` and everything under it). A pattern matches the spec's path template (`/users/{id}/roles`) or the path that was sent, after percent-decoding and removing `.`/`..` segments, so `/api/../admin/users` cannot slip past `/admin/**`. Paths are case-sensitive.
+- **Fails closed**: a scan does not start with an unknown role or a pattern swazz cannot read (`admin/**` without the leading `/`, `**` in the middle of a pattern), in the CLI and on the dashboard alike.
+
+In the dashboard, set the roles and User B's deny list in **Project Settings → Anomalies** under BOLA checking. **OWASP → 🔐 Access Matrix** shows each function the main credentials were replayed from against every identity: the best status each one got, with a badge where it produced a finding; click a cell to open the request.
+
+**What it does not do:** it does not log in as roles you did not configure, does not test functions the main credentials never reached (the access-control phase replays those it saw, plus one generated request per endpoint that never answered 2xx), and does not compare two identities of the same rank.
 
 ## Weak Tokens & Deprecated Operations {#weak-token}
 

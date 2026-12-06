@@ -258,6 +258,10 @@ export function getOwaspApiCategories(ruleId: string, method?: string, endpoint?
     if (ruleId === 'swazz/bola-idor' || ruleId === 'swazz/tenant-isolation-bypass' || ruleId === 'swazz/path-traversal-leak') {
         return ['API1:2023 Broken Object Level Authorization'];
     }
+    // A lower role reaching a privileged function, confirmed by the BFLA check (runner/bola/bfla.go).
+    if (ruleId === 'swazz/bfla') {
+        return ['API5:2023 Broken Function Level Authorization'];
+    }
     // A weak token is an authentication weakness wherever it is issued (classifier/owasp_api.go).
     if (ruleId === 'swazz/weak-token') {
         return ['API2:2023 Broken Authentication'];
@@ -351,6 +355,7 @@ export function getOwaspCategories(ruleId: string, method?: string, endpoint?: s
     switch (ruleId) {
         case 'swazz/bola-idor':
         case 'swazz/tenant-isolation-bypass':
+        case 'swazz/bfla':
         case 'swazz/path-traversal-leak':
         case 'swazz/mass-assignment':
         case 'swazz/ssrf-cloud-metadata':
@@ -426,7 +431,7 @@ function classifyResults(rows: ResultSummary[]): ClientFinding[] {
                     source = 'response_headers';
                 } else if (af.ruleId === 'swazz/no-rate-limit' || af.ruleId === 'swazz/rate-limit-active') {
                     source = 'rate_limiting';
-                } else if (af.ruleId === 'swazz/bola-idor' || af.ruleId === 'swazz/unauthorized-access') {
+                } else if (af.ruleId === 'swazz/bola-idor' || af.ruleId === 'swazz/unauthorized-access' || af.ruleId === 'swazz/bfla') {
                     source = 'access_control';
                 }
 

@@ -18,6 +18,7 @@ import (
 
 	swazzGrpc "swazz-engine/internal/grpc"
 	"swazz-engine/internal/logger"
+	"swazz-engine/internal/privilege"
 	"swazz-engine/internal/runner/bola"
 	"swazz-engine/internal/swagger"
 )
@@ -73,6 +74,16 @@ func (r *Runner) initRun(parentCtx context.Context) (context.Context, error) {
 	// results into this one.
 	if n := r.workers.running(); n > 0 {
 		return nil, fmt.Errorf("the previous run's workers are still stopping (%d)", n)
+	}
+	// A deny pattern or role swazz cannot read would make the BFLA check silently test nothing,
+	// so the run does not start (dashboard runs never pass through CliConfig.Validate).
+	if r.config != nil {
+		if err := swagger.ValidateAuthIdentities(r.config.AuthIdentities); err != nil {
+			return nil, err
+		}
+		if err := privilege.ValidateRole(r.config.Settings.PrimaryIdentityRole); err != nil {
+			return nil, fmt.Errorf("settings.primary_identity_role: %w", err)
+		}
 	}
 
 	r.lifecycle.isRunning.Store(true)

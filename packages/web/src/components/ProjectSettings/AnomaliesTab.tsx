@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { useConfig } from '../../hooks/useConfig.js';
 import { useToast } from '../../hooks/useToast.js';
 import { KVEditor } from '../Sidebar/Shared.js';
+import { AccessRolesEditor } from './AccessRolesEditor.js';
 
 export function AnomaliesTab() {
     const { config, updateConfig, updateSettings } = useConfig();
@@ -280,6 +281,22 @@ export function AnomaliesTab() {
                                     valuePlaceholder="Value"
                                 />
                             </div>
+                            <AccessRolesEditor
+                                primaryRole={config.settings.primary_identity_role || ''}
+                                identityRole={config.auth_identities?.userB?.role || ''}
+                                identityDeny={config.auth_identities?.userB?.deny || []}
+                                onPrimaryRoleChange={(role) => updateSettings({ primary_identity_role: role || undefined })}
+                                onIdentityChange={(patch) => {
+                                    const currentIdentities = config.auth_identities || {};
+                                    const currentB = currentIdentities.userB || { headers: {}, cookies: {} };
+                                    updateConfig({
+                                        auth_identities: {
+                                            ...currentIdentities,
+                                            userB: { ...currentB, ...patch },
+                                        },
+                                    });
+                                }}
+                            />
                         </div>
                     )}
                 </div>

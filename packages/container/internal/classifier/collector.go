@@ -63,7 +63,7 @@ func (col *Collector) Add(r *swagger.FuzzResult) {
 			source = "response_headers"
 		case af.RuleID == "swazz/no-rate-limit" || af.RuleID == "swazz/rate-limit-active":
 			source = "rate_limiting"
-		case af.RuleID == "swazz/bola-idor" || af.RuleID == "swazz/unauthorized-access":
+		case af.RuleID == "swazz/bola-idor" || af.RuleID == "swazz/unauthorized-access" || af.RuleID == "swazz/bfla":
 			source = "access_control"
 		case af.RuleID == "swazz/weak-token" && weakTokenInHeaders(af.Evidence):
 			source = "response_headers"
