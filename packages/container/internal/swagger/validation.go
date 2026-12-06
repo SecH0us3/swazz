@@ -8,6 +8,8 @@ package swagger
 import (
 	"fmt"
 	"net/url"
+
+	"swazz-engine/internal/privilege"
 )
 
 // Validate checks settings fields for sanity.
@@ -29,12 +31,32 @@ func (s *Settings) Validate() error {
 			return fmt.Errorf("invalid profile: %q (must be RANDOM, BOUNDARY, or MALICIOUS)", profile)
 		}
 	}
+	if err := privilege.ValidateRole(s.PrimaryIdentityRole); err != nil {
+		return fmt.Errorf("settings.primary_identity_role: %w", err)
+	}
+	return nil
+}
+
+// ValidateAuthIdentities checks each identity's role and deny patterns. It fails closed: a
+// pattern swazz cannot read would otherwise silently match nothing.
+func ValidateAuthIdentities(ids map[string]AuthIdentity) error {
+	for name, id := range ids {
+		if err := privilege.ValidateRole(id.Role); err != nil {
+			return fmt.Errorf("auth_identities.%s.role: %w", name, err)
+		}
+		if _, err := privilege.ParseDenyRules(id.Deny); err != nil {
+			return fmt.Errorf("auth_identities.%s.deny: %w", name, err)
+		}
+	}
 	return nil
 }
 
 // Validate checks the full configuration for sanity.
 func (c *Config) Validate() error {
 	if err := c.Settings.Validate(); err != nil {
+		return err
+	}
+	if err := ValidateAuthIdentities(c.AuthIdentities); err != nil {
 		return err
 	}
 	if err := ValidateBaseURL(c.BaseURL); err != nil {

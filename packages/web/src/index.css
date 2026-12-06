@@ -3826,6 +3826,52 @@ button:focus-visible {
   border-radius: var(--radius-xs);
 }
 
+.access-roles-hint {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.access-roles-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 220px);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.access-roles-label {
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+}
+
+.access-roles-select {
+  font-size: var(--font-size-xs);
+  padding: 4px 6px;
+  background: var(--bg-input, var(--bg-secondary));
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+}
+
+.access-roles-deny {
+  width: 100%;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-xs);
+  padding: 6px 8px;
+  background: var(--bg-input, var(--bg-secondary));
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+}
+
+.access-roles-errors {
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--color-error);
+}
+
 .bola-sub-title {
   font-size: var(--font-size-xs);
   font-weight: 600;

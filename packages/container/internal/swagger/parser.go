@@ -156,6 +156,8 @@ func ParseSpec(raw json.RawMessage, opts ...ParserOption) (*ParseResult, error) 
 				Method:         upperMethod,
 				OperationID:    getStringField(operation, "operationId"),
 				Deprecated:     isDeprecated(operation),
+				Tags:           stringList(operation["tags"], maxTags),
+				SecurityScopes: securityScopes(operation, fullSpec),
 				Schema:         schema,
 				ResponseSchema: respSchema,
 				Links:          extractResponseLinks(operation, fullSpec),
@@ -583,6 +585,63 @@ func extractHeaderParams(params []any, spec map[string]any, endpointHint string,
 func isDeprecated(operation map[string]any) bool {
 	v, ok := operation["deprecated"].(bool)
 	return ok && v
+}
+
+// maxTags and maxScopes bound what one operation can add to the project config.
+const (
+	maxTags   = 16
+	maxScopes = 32
+)
+
+// stringList returns the strings of a JSON array (other elements are skipped), at most limit of
+// them, each at most 128 bytes.
+func stringList(v any, limit int) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, e := range arr {
+		if len(out) == limit {
+			break
+		}
+		if str, ok := e.(string); ok && str != "" && len(str) <= 128 {
+			out = append(out, str)
+		}
+	}
+	return out
+}
+
+// securityScopes returns the OAuth scopes the operation's security requirements name. An
+// operation's own security array replaces the spec's top-level one, even when it is empty
+// (OpenAPI: `security: []` makes the operation public).
+func securityScopes(operation, fullSpec map[string]any) []string {
+	reqs, ok := operation["security"]
+	if !ok {
+		reqs = fullSpec["security"]
+	}
+	arr, ok := reqs.([]any)
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, req := range arr {
+		m, ok := req.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, scopes := range m {
+			for _, sc := range stringList(scopes, maxScopes) {
+				if !seen[sc] && len(out) < maxScopes {
+					seen[sc] = true
+					out = append(out, sc)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func getStringField(m map[string]any, key string) string {

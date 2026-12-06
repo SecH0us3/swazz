@@ -346,3 +346,12 @@ describe('findings utility', () => {
         expect(resWithoutMsg.key).toBe('other_custom_unknown_anomaly');
     });
 });
+
+describe('categorizeFinding: BFLA', () => {
+    it('groups swazz/bfla on its own, as an error', () => {
+        const result = categorizeFinding({ ruleId: 'swazz/bfla', level: 'warning', message: 'Broken Function Level Authorization: identity User B (role user) called a function it must not reach.' });
+        expect(result.key).toBe('bfla');
+        expect(result.title).toBe('Broken Function Level Authorization (BFLA)');
+        expect(result.color).toBe('var(--color-error)');
+    });
+});

@@ -383,14 +383,19 @@ func (d *Detector) probeIdentity(
 
 	d.ctx.SendStat(res, 1, 1)
 
+	// Every probe names the identity it was sent as, found or not: the dashboard's identity
+	// filter and access matrix read it, and an unnamed result would pass for User A's.
+	displayName := formatIdentityName(idName)
+	res.Identity = displayName
+
 	if res.Status >= 200 && res.Status < 300 {
 		sim := probeSimilarity(cand, res, targetID)
-		if sim >= bolaThreshold(d.ctx.Config().Settings) {
-			displayName := formatIdentityName(idName)
-			res.Identity = displayName
+		finding, found := d.bflaFinding(idName, displayName, cand, res, ep, resolvedPath, sim)
+		if !found && sim >= bolaThreshold(d.ctx.Config().Settings) {
+			finding, found = buildIDORFinding(displayName, cand, resolvedPath, res.Status, targetID, paramName, d.idSourceFor(targetID), sim), true
+		}
+		if found {
 			confirmed[idName] = true
-
-			finding := buildIDORFinding(displayName, cand, resolvedPath, res.Status, targetID, paramName, d.idSourceFor(targetID), sim)
 			res.AnalyzerFindings = append(res.AnalyzerFindings, finding)
 
 			bolaMu.Lock()
@@ -429,11 +434,11 @@ func (d *Detector) probeAnonymous(
 	)
 
 	d.ctx.SendStat(res, 1, 1)
+	res.Identity = "Anonymous"
 
 	if res.Status >= 200 && res.Status < 300 {
 		sim := probeSimilarity(cand, res, targetID)
 		if sim >= bolaThreshold(d.ctx.Config().Settings) {
-			res.Identity = "Anonymous"
 			confirmed["Anonymous"] = true
 
 			finding := buildUnauthorizedFinding(cand, resolvedPath, res.Status, targetID, d.idSourceFor(targetID), sim)

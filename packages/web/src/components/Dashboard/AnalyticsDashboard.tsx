@@ -91,6 +91,7 @@ const PRETTY_CATEGORIES: Record<string, string> = {
     'swazz/similarity': 'Response Similarity',
     'swazz/reflected-xss': 'Reflected XSS',
     'swazz/bola-idor': 'BOLA IDOR',
+    'swazz/bfla': 'BFLA',
     'swazz/sql-error-leak': 'SQL Error Leak',
     'swazz/cmdi-leak': 'Command Injection Leak',
     'swazz/ssti-leak': 'SSTI Leak',

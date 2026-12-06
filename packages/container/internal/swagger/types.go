@@ -174,7 +174,11 @@ type EndpointConfig struct {
 	OperationID string `json:"operationId,omitempty"`
 	// Deprecated is the operation's OpenAPI `deprecated: true` flag. The deprecated-api-leak
 	// analyzer reports a deprecated operation the server still answers with a 2xx.
-	Deprecated       bool                       `json:"deprecated,omitempty"`
+	Deprecated bool `json:"deprecated,omitempty"`
+	// Tags and SecurityScopes come from the operation's OpenAPI tags and the OAuth scopes its
+	// security requirements name; the BFLA check reads them to spot administrative functions.
+	Tags             []string                   `json:"tags,omitempty"`
+	SecurityScopes   []string                   `json:"securityScopes,omitempty"`
 	Schema           SchemaProperty             `json:"schema"`
 	ResponseSchema   *SchemaProperty            `json:"responseSchema,omitempty"`
 	Links            []ResponseLink             `json:"links,omitempty"`
@@ -300,6 +304,13 @@ type AuthIdentity struct {
 	AuthSequence []AuthStep        `json:"auth_sequence"`
 	Headers      map[string]string `json:"headers,omitempty"`
 	Cookies      map[string]string `json:"cookies,omitempty"`
+	// Role names the identity's privilege level (user, admin, ... — see privilege.KnownRoles).
+	// An identity ranked below settings.primary_identity_role that reaches a privileged
+	// function (admin path, tag, operationId or scope) is reported as swazz/bfla.
+	Role string `json:"role,omitempty"`
+	// Deny lists the functions this identity must not be able to call, as "[METHOD] /path"
+	// patterns (* is one segment, a trailing /** any depth). A 2xx on one is swazz/bfla.
+	Deny []string `json:"deny,omitempty"`
 }
 
 // Settings controls the fuzzing run behavior.
@@ -320,36 +331,40 @@ type Settings struct {
 	RateLimitBurstSize            int                         `json:"rate_limit_burst_size"`
 	BOLATesting                   bool                        `json:"bola_testing"`
 	BOLASimilarityThreshold       float64                     `json:"bola_similarity_threshold"`
-	AuthHeaders                   []string                    `json:"auth_headers,omitempty"`
-	AuthCookies                   []string                    `json:"auth_cookies,omitempty"`
-	AuthProbeURL                  string                      `json:"auth_probe_url,omitempty"`
-	ChainingRules                 []ChainingRule              `json:"chaining_rules,omitempty"`
-	HarDomainFilter               string                      `json:"har_domain_filter,omitempty"`
-	MaxNodesBudget                int                         `json:"max_nodes_budget,omitempty"`
-	MaxDepthLimit                 int                         `json:"max_depth_limit,omitempty"`
-	MaxScanDurationMin            int                         `json:"max_scan_duration_min,omitempty"`
-	ActiveParameterFuzzing        bool                        `json:"active_parameter_fuzzing"`
-	Checkpoint                    *Checkpoint                 `json:"checkpoint,omitempty"`
-	ProxyList                     []string                    `json:"proxy_list,omitempty"`
-	RandomizeUserAgent            bool                        `json:"randomize_user_agent,omitempty"`
-	EnableAdaptiveRateLimit       bool                        `json:"enable_adaptive_rate_limit,omitempty"`
-	EnableSemanticMutation        *bool                       `json:"enable_semantic_mutation,omitempty"`
-	EnableMCPMethodFuzzing        *bool                       `json:"enable_mcp_method_fuzzing,omitempty"`
-	MCPFuzzTools                  *bool                       `json:"mcp_fuzz_tools,omitempty"`
-	MCPFuzzResources              *bool                       `json:"mcp_fuzz_resources,omitempty"`
-	MCPFuzzPrompts                *bool                       `json:"mcp_fuzz_prompts,omitempty"`
-	UseLLMPrepass                 bool                        `json:"use_llm_prepass,omitempty"`
-	AIGatewayURL                  string                      `json:"ai_gateway_url,omitempty"`
-	CFAigToken                    string                      `json:"cf_aig_token,omitempty"`
-	EnableWAFCheck                *bool                       `json:"waf_check_enabled,omitempty"`
-	WAFCheckEndpoint              string                      `json:"waf_check_endpoint,omitempty"`
-	EnableSmartTriage             bool                        `json:"enable_smart_triage,omitempty"`
-	MaxTriagePerScan              int                         `json:"max_triage_per_scan,omitempty"`
-	EnableDifferentialAnalysis    *bool                       `json:"enable_differential_analysis,omitempty"`
-	EnableSecurityHeadersAnalysis *bool                       `json:"enable_security_headers_analysis,omitempty"`
-	EnableAutoChaining            *bool                       `json:"enable_auto_chaining,omitempty"`
-	EnableEICARProbe              bool                        `json:"enable_eicar_probe,omitempty"`
-	EnableUploadFollowUp          *bool                       `json:"enable_upload_follow_up,omitempty"`
+	// PrimaryIdentityRole is the role of the main credentials (global headers and cookies).
+	// Empty means they are taken to be the most privileged, so every identity with a known
+	// role ranks below them for the BFLA check.
+	PrimaryIdentityRole           string         `json:"primary_identity_role,omitempty"`
+	AuthHeaders                   []string       `json:"auth_headers,omitempty"`
+	AuthCookies                   []string       `json:"auth_cookies,omitempty"`
+	AuthProbeURL                  string         `json:"auth_probe_url,omitempty"`
+	ChainingRules                 []ChainingRule `json:"chaining_rules,omitempty"`
+	HarDomainFilter               string         `json:"har_domain_filter,omitempty"`
+	MaxNodesBudget                int            `json:"max_nodes_budget,omitempty"`
+	MaxDepthLimit                 int            `json:"max_depth_limit,omitempty"`
+	MaxScanDurationMin            int            `json:"max_scan_duration_min,omitempty"`
+	ActiveParameterFuzzing        bool           `json:"active_parameter_fuzzing"`
+	Checkpoint                    *Checkpoint    `json:"checkpoint,omitempty"`
+	ProxyList                     []string       `json:"proxy_list,omitempty"`
+	RandomizeUserAgent            bool           `json:"randomize_user_agent,omitempty"`
+	EnableAdaptiveRateLimit       bool           `json:"enable_adaptive_rate_limit,omitempty"`
+	EnableSemanticMutation        *bool          `json:"enable_semantic_mutation,omitempty"`
+	EnableMCPMethodFuzzing        *bool          `json:"enable_mcp_method_fuzzing,omitempty"`
+	MCPFuzzTools                  *bool          `json:"mcp_fuzz_tools,omitempty"`
+	MCPFuzzResources              *bool          `json:"mcp_fuzz_resources,omitempty"`
+	MCPFuzzPrompts                *bool          `json:"mcp_fuzz_prompts,omitempty"`
+	UseLLMPrepass                 bool           `json:"use_llm_prepass,omitempty"`
+	AIGatewayURL                  string         `json:"ai_gateway_url,omitempty"`
+	CFAigToken                    string         `json:"cf_aig_token,omitempty"`
+	EnableWAFCheck                *bool          `json:"waf_check_enabled,omitempty"`
+	WAFCheckEndpoint              string         `json:"waf_check_endpoint,omitempty"`
+	EnableSmartTriage             bool           `json:"enable_smart_triage,omitempty"`
+	MaxTriagePerScan              int            `json:"max_triage_per_scan,omitempty"`
+	EnableDifferentialAnalysis    *bool          `json:"enable_differential_analysis,omitempty"`
+	EnableSecurityHeadersAnalysis *bool          `json:"enable_security_headers_analysis,omitempty"`
+	EnableAutoChaining            *bool          `json:"enable_auto_chaining,omitempty"`
+	EnableEICARProbe              bool           `json:"enable_eicar_probe,omitempty"`
+	EnableUploadFollowUp          *bool          `json:"enable_upload_follow_up,omitempty"`
 	// WeakTokenMaxLifetimeHours is the longest lifetime (exp - iat) the weak-token analyzer
 	// accepts for a JWT access token before reporting it. 0 (unset) means the default, 24 hours;
 	// a negative value turns the lifetime check off. Refresh tokens are never held to it.

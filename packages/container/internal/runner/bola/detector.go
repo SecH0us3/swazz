@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"swazz-engine/internal/privilege"
 	"swazz-engine/internal/swagger"
 )
 
@@ -59,6 +60,9 @@ type Detector struct {
 	ctx          RunnerContext
 	harvestedIDs sync.Map // path prefix → []string
 	idSources    sync.Map // ID string → source string
+	// denyRules holds each identity's compiled deny patterns for the BFLA check; BolaPhase sets
+	// it before any probe goroutine starts and nothing writes it afterwards.
+	denyRules map[string][]privilege.DenyRule
 }
 
 func NewDetector(ctx RunnerContext) *Detector {

@@ -9,6 +9,7 @@ import type { QueryOptions } from '../../hooks/useDb.js';
 import type { AnalysisFinding } from '../../types.js';
 import { getOwaspApiCategories, getOwaspCategories, getCweIds } from '../../hooks/useRunHistory.js';
 import './OWASPTop10.css';
+import { AccessMatrixView } from './AccessMatrixView.js';
 
 export interface OWASPCategoryMeta {
     id: string;
@@ -223,7 +224,7 @@ export function OWASPTop10({ runId, queryResults, isRunning = false, onSelectRes
 
     const [isLoading, setIsLoading] = useState(false);
     const [standard, setStandard] = useState<'api_2023' | 'web_2025'>('api_2023');
-    const [activeTab, setActiveTab] = useState<'cards' | 'findings'>('cards');
+    const [activeTab, setActiveTab] = useState<'cards' | 'findings' | 'access'>('cards');
     const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
     const [categoryLimits, setCategoryLimits] = useState<Record<string, number>>({});
 
@@ -445,11 +446,24 @@ export function OWASPTop10({ runId, queryResults, isRunning = false, onSelectRes
                         >
                             🔍 Findings ({totalFindingsCount})
                         </button>
+                        <button
+                            className={`owasp-tab-btn ${activeTab === 'access' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('access')}
+                        >
+                            🔐 Access Matrix
+                        </button>
                     </div>
                 </div>
             </div>
 
-            {isLoading && rows.length === 0 ? (
+            {activeTab === 'access' ? (
+                <AccessMatrixView
+                    runId={runId}
+                    queryResults={queryResults}
+                    isRunning={isRunning}
+                    onSelectResult={handleSelectResultStable}
+                />
+            ) : isLoading && rows.length === 0 ? (
                 <div className="owasp-loading-state">
                     <div className="loading-spinner" />
                     <span>Loading OWASP findings...</span>

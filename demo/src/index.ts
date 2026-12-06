@@ -727,6 +727,29 @@ export default {
                 }
               }
             },
+            "/api/admin/users": {
+              get: {
+                tags: ["Admin"],
+                operationId: "adminListUsers",
+                summary: "List every account (Vulnerable to BFLA: checks that the caller is signed in, not that they are an admin)",
+                responses: {
+                  "200": { description: "All accounts" },
+                  "401": { description: "Unauthorized" }
+                }
+              }
+            },
+            "/api/admin/audit-log": {
+              get: {
+                tags: ["Admin"],
+                operationId: "adminAuditLog",
+                summary: "Read the audit log (correctly restricted to the admin account)",
+                responses: {
+                  "200": { description: "Audit log" },
+                  "401": { description: "Unauthorized" },
+                  "403": { description: "Forbidden" }
+                }
+              }
+            },
             "/api/admin/metrics": {
               get: {
                 summary: "Get administrator metrics (Vulnerable to JWT alg:none tampering)",
@@ -1302,6 +1325,44 @@ export default {
           status: 200,
           headers: { ...corsHeaders, "Content-Type": "application/json" }
         });
+      }
+
+      // BFLA: an admin function that only checks the caller is signed in. user2-token is a
+      // regular account, yet it gets the same list as the admin (user1-token).
+      if (method === "GET" && path === "/api/admin/users") {
+        if (!request.headers.get("Authorization")) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), {
+            status: 401,
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
+          });
+        }
+        return new Response(JSON.stringify({
+          users: [
+            { id: 1, email: "admin@company.local", role: "admin" },
+            { id: 2, email: "alice@company.local", role: "user" },
+            { id: 3, email: "bob@company.local", role: "user" }
+          ]
+        }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+
+      // The same kind of function, protected correctly: only the admin account gets in.
+      if (method === "GET" && path === "/api/admin/audit-log") {
+        const auth = request.headers.get("Authorization") || "";
+        if (!auth) {
+          return new Response(JSON.stringify({ error: "Unauthorized" }), {
+            status: 401,
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
+          });
+        }
+        if (auth !== "Bearer user1-token") {
+          return new Response(JSON.stringify({ error: "Forbidden" }), {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
+          });
+        }
+        return new Response(JSON.stringify({
+          entries: [{ at: "2026-12-01T10:00:00Z", actor: "admin@company.local", action: "role.grant" }]
+        }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
 
       // 4. JWT Verification & Alg-None Tampering endpoint

@@ -48,6 +48,8 @@ export interface QueryOptions {
     findingsOnly?: boolean;
     identityFilter?: string;
     heatmapFilter?: HeatmapFilter | null;
+    /** Only results of this fuzzing profile (e.g. 'BOLA' for the access-control phase's probes). */
+    profileFilter?: string;
 }
 
 // ─── DB open ─────────────────────────────────────────────────
@@ -268,6 +270,7 @@ export async function dbQueryResults(db: IDBDatabase, opts: QueryOptions): Promi
         identityFilter = 'all',
         findingsOnly = false,
         heatmapFilter = null,
+        profileFilter,
     } = opts;
 
     const tx = db.transaction('results', 'readonly');
@@ -283,6 +286,8 @@ export async function dbQueryResults(db: IDBDatabase, opts: QueryOptions): Promi
             runIdIndex.getAll(runId) as IDBRequest<(ResultSummary & { runId: string })[]>
         );
         let list: ResultSummary[] = all.map(({ runId: _rid, ...r }) => r as ResultSummary);
+
+        if (profileFilter) list = list.filter(r => r.profile === profileFilter);
 
         // Filter by identity
         if (identityFilter && identityFilter !== 'all') {
@@ -343,7 +348,7 @@ export async function dbQueryResults(db: IDBDatabase, opts: QueryOptions): Promi
 
     const rows: ResultSummary[] = [];
     let matchedCount = 0;
-    const hasFilters = search || statusFilter !== 'all' || identityFilter !== 'all' || findingsOnly || !!heatmapFilter;
+    const hasFilters = search || statusFilter !== 'all' || identityFilter !== 'all' || findingsOnly || !!heatmapFilter || !!profileFilter;
 
     return new Promise((resolve, reject) => {
         const req = index.openCursor(range, direction);
@@ -358,9 +363,9 @@ export async function dbQueryResults(db: IDBDatabase, opts: QueryOptions): Promi
             const r = cursor.value as ResultSummary;
 
             // Apply filters
-            let matches = true;
+            let matches = !profileFilter || r.profile === profileFilter;
 
-            if (identityFilter && identityFilter !== 'all') {
+            if (matches && identityFilter && identityFilter !== 'all') {
                 if (identityFilter === 'User A') {
                     matches = !r.identity || r.identity.toLowerCase() === 'user a';
                 } else {

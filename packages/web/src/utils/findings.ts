@@ -86,6 +86,10 @@ export function categorizeFinding(f: AnalysisFinding, responsePreview?: string):
         color = 'var(--color-error)';
         title = 'BOLA / IDOR Vulnerability';
         key = 'bola_idor';
+    } else if (f.ruleId === 'swazz/bfla') {
+        color = 'var(--color-error)';
+        title = 'Broken Function Level Authorization (BFLA)';
+        key = 'bfla';
     } else if (f.ruleId === 'swazz/unauthorized-access') {
         color = 'var(--color-error)';
         title = 'Unauthenticated Access Bypass';

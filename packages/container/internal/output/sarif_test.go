@@ -539,6 +539,12 @@ func TestToSARIF(t *testing.T) {
 
 func TestSARIFRuleMetadata_WeakTokenAndDeprecated(t *testing.T) {
 	t.Parallel()
+	if got := cweForRule("swazz/bfla"); got != "285" {
+		t.Errorf("cweForRule(bfla) = %q", got)
+	}
+	if got := descriptionForRule("swazz/bfla"); !strings.Contains(got, "Function Level Authorization") {
+		t.Errorf("descriptionForRule(bfla) = %q", got)
+	}
 	if got := cweForRule("swazz/weak-token"); got != "613" {
 		t.Errorf("cweForRule(weak-token) = %q", got)
 	}

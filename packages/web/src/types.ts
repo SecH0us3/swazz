@@ -91,6 +91,8 @@ export interface SwazzSettings {
     auth_headers?: string[];
     auth_cookies?: string[];
     bola_similarity_threshold?: number;
+    /** Role of the main credentials; empty means the most privileged (BFLA check). */
+    primary_identity_role?: string;
     time_anomaly_threshold_ms?: number;
     oob_server_url?: string;
     debug?: boolean;
@@ -137,6 +139,10 @@ export interface AuthIdentity {
     auth_sequence?: AuthStep[];
     headers?: Record<string, string>;
     cookies?: Record<string, string>;
+    /** Privilege level for the BFLA check (utils/accessRoles.ts KNOWN_ROLES). */
+    role?: string;
+    /** Functions this identity must not reach: "[METHOD] /path", * one segment, trailing /** any depth. */
+    deny?: string[];
 }
 
 export interface PayloadCategoryDef {
