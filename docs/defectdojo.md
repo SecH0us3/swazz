@@ -79,6 +79,7 @@ Swazz maps its finding severity levels to the standard SARIF `level` property. D
 ### 2. CWE Mapping
 Each finding rule in the SARIF report contains a MITRE CWE ID under its properties (`properties.cwe`). DefectDojo automatically links the imported findings to the corresponding CWE definitions:
 * `swazz/bola-idor`, `swazz/tenant-isolation-bypass` ➡️ **CWE-639** (Authorization Bypass Through User-Controlled Key)
+* `swazz/bfla` ➡️ **CWE-285** (Improper Authorization)
 * `swazz/unauthorized-access` ➡️ **CWE-306** (Missing Authentication for Critical Function)
 * `swazz/sensitive-data-leak`, `swazz/response-size-anomaly` ➡️ **CWE-200** (Exposure of Sensitive Information to an Unauthorized Actor)
 * `swazz/no-rate-limit` ➡️ **CWE-307** (Improper Restriction of Excessive Authentication Attempts)

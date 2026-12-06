@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"swazz-engine/internal/privilege"
 )
 
 // ClassificationContext encapsulates all metadata required to classify a finding.
@@ -38,7 +40,6 @@ var (
 	uuidRegex   = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	objIdRegex  = regexp.MustCompile(`(?i)\{[a-z0-9_]*id[a-z0-9_]*\}|/:[a-z0-9_]*id[a-z0-9_]*|/[0-9]+(/|$)`)
 	authPathRx  = regexp.MustCompile(`(?i)/auth|/login|/signin|/register|/signup|/password|/reset|/otp|/2fa|/token|/payment|/checkout|/transfer|/billing|/order|/session`)
-	adminPathRx = regexp.MustCompile(`(?i)/admin|/internal|/manage|/system|/config|/root|/roles|/permissions|/superuser`)
 	assetPathRx = regexp.MustCompile(`(?i)/v[0-9]+/|/beta|/legacy|/old|/deprecated|/debug|/actuator|/metrics|/swagger|/graphi?ql`)
 )
 
@@ -46,8 +47,9 @@ func isSensitiveAuthOrBusinessFlow(path string) bool {
 	return authPathRx.MatchString(path)
 }
 
+// isAdminOrPrivilegedPath delegates to the one definition the BFLA check also uses.
 func isAdminOrPrivilegedPath(path string) bool {
-	return adminPathRx.MatchString(path)
+	return privilege.IsPrivilegedPath(path)
 }
 
 func hasObjectIdentifier(path string) bool {
@@ -190,7 +192,22 @@ func EvaluateOWASPAPI(ctx *ClassificationContext) []ClassificationMatch {
 	}
 
 	// API5:2023 Broken Function Level Authorization (BFLA)
-	if (ruleID == "swazz/tenant-isolation-bypass" || ruleID == "swazz/unauthorized-access") && isAdminOrPrivilegedPath(path) {
+	if ruleID == "swazz/bfla" {
+		// The BFLA check (runner/bola/bfla.go) confirmed it: an explicit deny rule (error) or a
+		// lower-ranked role on an administrative function (warning).
+		confidence, weight := "HIGH", 0.9
+		if strings.Contains(ctx.Evidence, "Reason: deny rule ") {
+			confidence, weight = "CERTAIN", 1.0
+		}
+		matches = append(matches, ClassificationMatch{
+			Category:   "API5:2023 Broken Function Level Authorization",
+			Standard:   "OWASP_API_2023",
+			Weight:     weight,
+			Confidence: confidence,
+			Reason:     "An identity with a lower role called a function reserved for a higher one",
+			CWE:        "CWE-285",
+		})
+	} else if (ruleID == "swazz/tenant-isolation-bypass" || ruleID == "swazz/unauthorized-access") && isAdminOrPrivilegedPath(path) {
 		matches = append(matches, ClassificationMatch{
 			Category:   "API5:2023 Broken Function Level Authorization",
 			Standard:   "OWASP_API_2023",

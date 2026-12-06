@@ -15,7 +15,7 @@ import (
 // OWASPCategories returns the list of OWASP Top 10 (2025) categories for a given Rule ID.
 func OWASPCategories(ruleID string) []string {
 	switch ruleID {
-	case "swazz/bola-idor", "swazz/tenant-isolation-bypass":
+	case "swazz/bola-idor", "swazz/tenant-isolation-bypass", "swazz/bfla":
 		return []string{"A01:2025 Broken Access Control"}
 	case "swazz/weak-token":
 		return []string{"A07:2025 Authentication Failures"}

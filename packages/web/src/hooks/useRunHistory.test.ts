@@ -427,3 +427,13 @@ describe('taxonomy fallback for weak-token and deprecated-api-leak', () => {
         expect(getCweIds('swazz/deprecated-api-leak')).toEqual(['CWE-1059']);
     });
 });
+
+describe('taxonomy for swazz/bfla', () => {
+    it('maps BFLA to API5, CWE-285 and A01 on any path', () => {
+        for (const ep of ['/admin/users', '/users/{id}/roles', '/reports']) {
+            expect(getOwaspApiCategories('swazz/bfla', 'GET', ep)).toEqual(['API5:2023 Broken Function Level Authorization']);
+            expect(getCweIds('swazz/bfla', ep)).toEqual(['CWE-285']);
+            expect(getOwaspCategories('swazz/bfla', 'GET', ep)).toEqual(['A01:2025 Broken Access Control']);
+        }
+    });
+});

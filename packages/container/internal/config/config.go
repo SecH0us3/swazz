@@ -57,6 +57,9 @@ func (c *CliConfig) Validate() error {
 	if err := c.Settings.Validate(); err != nil {
 		return err
 	}
+	if err := swagger.ValidateAuthIdentities(c.AuthIdentities); err != nil {
+		return err
+	}
 	if err := swagger.ValidateBaseURL(c.BaseURL); err != nil {
 		return err
 	}

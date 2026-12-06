@@ -71,6 +71,7 @@ func (d *Detector) BolaPhase(ctx context.Context, results []*swagger.FuzzResult)
 	d.ctx.LogInfo("Running Access Control & BOLA/IDOR testing phase...")
 
 	identityHeaders, identityCookies := d.authenticateIdentities(ctx)
+	d.denyRules = d.compileDenyRules()
 
 	candidates, hasSuccessCandidate := d.identifyCandidates(results)
 	candidates = append(candidates, d.generateMissingCandidates(ctx, hasSuccessCandidate)...)

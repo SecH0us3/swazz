@@ -368,3 +368,97 @@
 }
 
 
+
+/* ─── Access matrix (endpoint × identity) ───────────────────── */
+.access-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+
+.access-matrix-hint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.access-matrix-scroll {
+  overflow: auto;
+  max-height: 70vh;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.access-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-xs);
+}
+
+.access-matrix-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 10px;
+  text-align: left;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-default);
+  white-space: nowrap;
+}
+
+.access-matrix-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.access-matrix-fn {
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.access-matrix-method {
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.access-matrix-cell {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.access-matrix-cell-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  font: inherit;
+  font-family: var(--font-mono);
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.access-matrix-cell-btn:hover {
+  border-color: var(--border-default);
+}
+
+.access-matrix-badge {
+  padding: 0 5px;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  border-radius: var(--radius-xs);
+  color: var(--bg-primary);
+  background: var(--color-error);
+}
+
+.access-matrix-cell--none { color: var(--text-disabled); }
+.access-matrix-cell--denied { color: var(--text-muted); }
+.access-matrix-cell--error { color: var(--text-disabled); }
+.access-matrix-cell--allowed { color: var(--color-warning); background: var(--color-warning-bg); }
+.access-matrix-cell--finding,
+.access-matrix-cell--bfla { color: var(--color-error); background: var(--color-error-bg); }

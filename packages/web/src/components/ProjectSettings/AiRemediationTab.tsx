@@ -15,6 +15,7 @@ const DEFAULT_AI_PROMPTS = {
 
 const AVAILABLE_RULES = [
     "swazz/bola-idor",
+    "swazz/bfla",
     "swazz/tenant-isolation-bypass",
     "swazz/unauthorized-access",
     "swazz/sensitive-data-leak",
@@ -70,6 +71,7 @@ const TECH_STACK_SNIPPETS: Record<string, string> = {
 };
 
 const RULE_SNIPPETS: Record<string, string> = {
+    "swazz/bfla": "Enforce role checks on every privileged function, server-side and deny by default. Check the caller's role in the handler or route middleware, not only by hiding the function from the UI, and cover admin routes with an authorization test per role.",
     "swazz/bola-idor": "Implement strict ownership and authorization checks. Verify that the authenticated user has access to the requested resource ID before returning data or applying changes.",
     "swazz/tenant-isolation-bypass": "Ensure resource queries strictly partition data by tenant_id. Never allow querying or modifying data outside the authenticated user's tenant context.",
     "swazz/unauthorized-access": "Verify credentials and tokens. Restrict route access to authorized roles only. Ensure appropriate authorization middleware is applied to all endpoints.",
