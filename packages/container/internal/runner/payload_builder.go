@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 
+	"swazz-engine/internal/autochain"
 	"swazz-engine/internal/generator"
 	"swazz-engine/internal/swagger"
 )
@@ -29,12 +30,24 @@ import (
 // generatedPayload is the result of a single payload-building attempt.
 type generatedPayload struct {
 	body        map[string]any
+	rawBody     any
 	queryParams map[string]any
 	headers     map[string]string
 	pathParams  map[string]string
 	// oobTokens are the OOB callback tokens the fuzz generator put in these values, in any of
 	// them: executeGeneratedRequest logs the request for each without searching it.
 	oobTokens []string
+	pinned    []autochain.PinnedBinding
+}
+
+func (p generatedPayload) requestBody() any {
+	if p.rawBody != nil {
+		return p.rawBody
+	}
+	if p.body != nil {
+		return p.body
+	}
+	return nil
 }
 
 func buildPathParams(ep swagger.EndpointConfig, gen *generator.Generator) map[string]string {
@@ -89,7 +102,9 @@ func buildFuzzPayload(
 	bodyGen := selectGen(gen, safeGen, isSecHeaderIter)
 
 	if isBody {
-		if len(ep.Schema.Properties) > 0 || ep.Schema.Type == "array" || ep.Schema.Type == "object" {
+		if isFileUploadSchema(&ep.Schema) {
+			out.rawBody = bodyGen.Generate("file", &ep.Schema)
+		} else if len(ep.Schema.Properties) > 0 || ep.Schema.Type == "array" || ep.Schema.Type == "object" {
 			if isRandom && rand.Float64() < 0.15 { // #nosec G404
 				out.body = map[string]any{}
 			} else {
@@ -146,10 +161,12 @@ func selectGen(gen, safeGen *generator.Generator, isSecHeaderIter bool) *generat
 func buildFromExample(ep swagger.EndpointConfig, safeGen *generator.Generator) generatedPayload {
 	out := generatedPayload{}
 	isBody := !isNoBodyMethod(ep.Method)
-	if isBody {
-		out.body, _ = ep.Example.(map[string]any)
-	} else {
-		out.queryParams, _ = ep.Example.(map[string]any)
+	if exMap, ok := ep.Example.(map[string]any); ok {
+		if isBody {
+			out.body = cloneMap(exMap)
+		} else {
+			out.queryParams = cloneMap(exMap)
+		}
 	}
 	out.headers = buildHeaders(ep, safeGen)
 	return out
@@ -162,7 +179,9 @@ func buildFromSchema(ep swagger.EndpointConfig, safeGen *generator.Generator) ge
 	isBody := !isNoBodyMethod(ep.Method)
 
 	if isBody {
-		if len(ep.Schema.Properties) > 0 || ep.Schema.Type == "array" || ep.Schema.Type == "object" {
+		if isFileUploadSchema(&ep.Schema) {
+			out.rawBody = safeGen.Generate("file", &ep.Schema)
+		} else if len(ep.Schema.Properties) > 0 || ep.Schema.Type == "array" || ep.Schema.Type == "object" {
 			out.body = safeGen.BuildObject(&ep.Schema)
 		}
 		if len(ep.QueryParams) > 0 {

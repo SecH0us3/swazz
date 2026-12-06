@@ -21,7 +21,9 @@ import { useFuzzSession } from './hooks/useFuzzSession.js';
 import { useRunHistory } from './hooks/useRunHistory.js';
 import { useTheme } from './hooks/useTheme.js';
 import { MainWorkspace } from './components/MainWorkspace.js';
-import { useAppStore } from './store/appStore.js';
+import { useAppStore, selectProjectPatch } from './store/appStore.js';
+import { useUrlRouting } from './hooks/useUrlRouting.js';
+import { forgetNavigation } from './utils/appRoute.js';
 import { useShallow } from 'zustand/react/shallow';
 import { HotkeysHelpModal } from './components/Shared/HotkeysHelpModal.js';
 import { useAuth } from './hooks/useAuth.js';
@@ -41,12 +43,18 @@ import { matchesFinding } from './utils/findings.js';
 import { useWebMcp } from './hooks/useWebMcp.js';
 import { scheduledFailureIssue } from './utils/scheduledFailures.js';
 import { UNKNOWN_FAILURE } from './services/runStream.js';
-import { fetchScansPage, fetchOlderScans } from './services/scansService.js';
+import { fetchScansPage, fetchOlderScans, parseServerTimestamp, reconcileServerScan } from './services/scansService.js';
 
 const PROXY_URL = (import.meta.env.VITE_PROXY_URL || '').replace(/\/$/, '');
 
 export default function App() {
     const { authEnabled, githubAuthEnabled, gitlabAuthEnabled, token, isGuest, isLoading, login, register, continueAsGuest, logout } = useAuth();
+    // An explicit sign-out (menu, deletion screen) also forgets this browser's last project and
+    // link; session expiry calls logout() alone and keeps the link for the same user.
+    const signOut = useCallback(() => {
+        forgetNavigation();
+        logout();
+    }, [logout]);
     const { theme, toggleTheme } = useTheme();
     const { toasts, showToast, dismissToast } = useToast();
     const { enabled: tipsEnabled, currentTip, dismissTip, setEnabled: setTipsEnabled, showOnEntry } = useTips();
@@ -134,7 +142,7 @@ export default function App() {
                 useAppStore.setState({ userProfile: null });
             });
         } else {
-            useAppStore.setState({ userProfile: null, activeProject: null, licenseStatus: null });
+            useAppStore.setState({ userProfile: null, activeProject: null, projects: [], projectsLoaded: false, licenseStatus: null });
         }
     }, [token]);
 
@@ -153,16 +161,7 @@ export default function App() {
                 useAppStore.setState({ projects: projs });
                 const acceptedProj = projs.find(p => p.id === detail.projectId);
                 if (acceptedProj) {
-                    useAppStore.setState({
-                        activeProject: acceptedProj,
-                        loadedRunId: null,
-                        liveRunId: null,
-                        historyStats: null,
-                        stats: null,
-                        liveCount: 0,
-                        selectedResult: null,
-                        heatmapFilter: null,
-                    });
+                    useAppStore.setState(selectProjectPatch(acceptedProj));
                 }
             });
         };
@@ -193,8 +192,52 @@ export default function App() {
 
     const {
         config, updateConfig, updateHeaders, updateCookies,
-        updateDictionaries, updateProfiles, importConfig, exportConfig
+        updateDictionaries, updateProfiles, importConfig, exportConfig, reloadFromServer
     } = useConfig();
+
+    const lastVisibilitySyncRef = useRef<number>(0);
+
+    useEffect(() => {
+        const handleExtensionSync = async (e: Event) => {
+            const detail = ((e as CustomEvent).detail || {}) as {
+                projectId?: string;
+                endpointCount?: number;
+                baseUrl?: string;
+            };
+            const currentProjectId = useAppStore.getState().activeProject?.id;
+            if (detail.projectId && currentProjectId && detail.projectId !== currentProjectId) {
+                return;
+            }
+            const { updated } = await reloadFromServer();
+            if (updated) {
+                showToast(
+                    detail.endpointCount
+                        ? `Synced ${detail.endpointCount} endpoints from Swazz Extension`
+                        : 'Project config synced from Swazz Extension',
+                    'success',
+                );
+            }
+        };
+
+        const handleVisibilityChange = async () => {
+            if (document.hidden) return;
+            if (useAppStore.getState().liveRunId) return;
+            const now = Date.now();
+            if (now - lastVisibilitySyncRef.current < 5000) return;
+            lastVisibilitySyncRef.current = now;
+            const { updated } = await reloadFromServer();
+            if (updated) {
+                showToast('Project config updated from server', 'info');
+            }
+        };
+
+        window.addEventListener('swazz-config-synced', handleExtensionSync);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            window.removeEventListener('swazz-config-synced', handleExtensionSync);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, [reloadFromServer, showToast]);
 
     const [triagePrompt, setTriagePrompt] = useState<{
         id: string;
@@ -247,6 +290,13 @@ export default function App() {
         saveRun,
         getDb,
         showToast,
+    });
+
+    // The URL names the project, tab and settings section (utils/appRoute.ts); it is left alone
+    // while the sign-in screen shows, so a deep link opens once the user has signed in.
+    useUrlRouting({
+        enabled: !isLoading && Boolean(token || isGuest),
+        waitForProjects: authEnabled && Boolean(token),
     });
 
     useWebMcp({
@@ -311,25 +361,9 @@ export default function App() {
             for (const s of scans) {
                 if (!active) return;
                 const localRun = runsRef.current.find((r: any) => r.id === s.id);
-                const isCompletedOnServer = s.status === 'completed' || s.status === 'failed';
-                const serverCompletedAt = s.completed_at ? new Date(s.completed_at).getTime() : 0;
-
-                const failureReason = s.status === 'failed' ? (s.failure_reason || UNKNOWN_FAILURE) : undefined;
-                const lacksReason = !!failureReason && localRun?.failureReason !== failureReason;
-                if (!localRun || (localRun.completedAt === 0 && isCompletedOnServer) || lacksReason) {
-                    const stats = s.summary_stats ? JSON.parse(s.summary_stats) : null;
-                    const startedAt = s.created_at ? new Date(s.created_at).getTime() : Date.now();
-                    const scanRun: ScanRun = {
-                        id: s.id,
-                        startedAt,
-                        completedAt: isCompletedOnServer ? (serverCompletedAt || Date.now()) : 0,
-                        baseUrl: s.target_url || '',
-                        stats,
-                        projectId: s.project_id,
-                        triggerType: s.trigger_type || 'manual',
-                        ...(failureReason ? { failureReason } : {}),
-                    };
-                    await saveRun(localRun && localRun.completedAt > 0 ? { ...localRun, failureReason } : scanRun);
+                const updated = reconcileServerScan(s, localRun);
+                if (updated) {
+                    await saveRun(updated);
                 }
             }
         };
@@ -380,7 +414,7 @@ export default function App() {
                     const state = useAppStore.getState();
                     if (active && activeScan && !state.isRunning && activeScan.id !== state.liveRunId && !attemptedReconnections.current.has(activeScan.id)) {
                         attemptedReconnections.current.add(activeScan.id);
-                        const startedAt = activeScan.created_at ? new Date(activeScan.created_at).getTime() : Date.now();
+                        const startedAt = parseServerTimestamp(activeScan.created_at) ?? Date.now();
                         await handleConnectToExisting(activeScan.id, startedAt, activeScan.target_url, activeScan.trigger_type, activeScan.status);
                     }
                 }
@@ -886,7 +920,7 @@ export default function App() {
                     }));
                     showToast('Account deletion cancelled successfully', 'success');
                 }}
-                onLogout={logout}
+                onLogout={signOut}
             />
         );
     }
@@ -916,7 +950,7 @@ export default function App() {
                 authEnabled={authEnabled}
                 token={token}
                 isGuest={isGuest}
-                onLogout={logout}
+                onLogout={signOut}
                 onOpenRegisterModal={() => setIsRegisterModalOpen(true)}
                 baseUrl={displayUrl}
                 onChangeBaseUrl={(url) => {
@@ -1156,7 +1190,7 @@ export default function App() {
                 <TipsOffNotice
                     onOpenSettings={() => {
                         setTipsOffNotice(false);
-                        useAppStore.setState({ activeTab: 'settings' });
+                        useAppStore.setState({ activeTab: 'settings', userSettingsSection: 'account' });
                     }}
                 />
             )}

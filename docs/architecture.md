@@ -13,8 +13,10 @@ The project is structured into workspaces:
 ### 1. `packages/container` (Backend Engine)
 Written in Go, this is the core of Swazz. It handles all heavy lifting, multi-threading, and networking.
 - `main.go`: The main entrypoint. Handles commands for both CLI (`start`) and API (`serve`).
-- `internal/generator/`: Contains logic for analyzing OpenAPI specs and generating smart payloads (e.g., UUIDs, strings, large boundaries). Static payloads are kept in `internal/generator/payloads/`.
-- `internal/runner/`: The concurrent execution engine. Manages rate limits, parallel execution, and HTTP clients.
+- `internal/autochain/`: Builds the 3-tier producer→consumer DAG and manages the bounded FIFO typed state pool for automatic request chaining.
+- `internal/analyzer/`: Response security analyzers (`FileUploadAnalyzer`, XSS, SQLi, SSRF, SSTI, Prototype Pollution, etc.).
+- `internal/generator/`: Contains logic for analyzing OpenAPI specs and generating smart payloads (e.g., UUIDs, strings, large boundaries). Static payloads and the embedded `upload_corpus/` are kept in `internal/generator/payloads/`.
+- `internal/runner/`: The concurrent execution engine. Manages rate limits, parallel execution, adaptive required-parameter learning (`RequiredParamTracker`), second-order upload follow-up verification, and HTTP clients.
 - `internal/output/`: Analyzes HTTP responses and outputs them into specific formats (SARIF, JSON).
 - `api/`: Gin HTTP handlers that power the Web Dashboard's backend.
 
@@ -29,10 +31,46 @@ The Cloudflare Worker and Durable Object coordinator the dashboard talks to. It 
 
 ## Smart Fuzzing Workflow
 
-1. **Parse**: The engine loads the OpenAPI JSON/YAML spec.
-2. **Generate**: For each endpoint and parameter, the Generator creates standard requests and boundary/malicious requests based on the types (String, Int, UUID array, etc.).
-3. **Execute**: The Runner executes these requests concurrently against the target API.
-4. **Analyze**: The response analyzer checks for unexpected status codes (e.g., 500 Internal Server Error) or data leaks, reporting them back via the CLI or live via SSE to the React Dashboard.
+1. **Parse**: The engine loads the OpenAPI JSON/YAML, HAR, GraphQL, Postman, gRPC, or WebSocket specification.
+2. **Plan & Chain**: `internal/autochain` builds a wave-ordered producer→consumer DAG (manual rules, OpenAPI 3 `Links`, REST heuristics) and initializes a bounded typed state pool.
+3. **Generate**: For each endpoint and parameter, the Generator creates standard requests, file-upload probes, and boundary/malicious requests based on schema types.
+4. **Execute & Adapt**: The Runner executes waves concurrently, learns server-enforced required parameters from `400`/`422` feedback (`RequiredParamTracker`), and dispatches same-origin follow-up `GET` requests for verifiable upload probes.
+5. **Analyze**: Response analyzers inspect both direct responses and follow-up `GET` responses for crashes, data leaks, stored XSS, polyglot survival, or unstripped metadata, reporting findings via CLI or live SSE to the React Dashboard.
+
+See [Usage & Configuration](./usage.md#request-chaining) for configuration details on Auto-Chaining, Adaptive Required Parameter Learning, and File Upload Validation.
+
+## Live Scan Stream: Replay and Resume {#live-scan-stream}
+
+The dashboard follows a scan over a WebSocket (`/api/runs/:id/events`) served by the coordinator's Durable Object. Result payloads are not stored server-side (`scan_events` keeps only their type; findings go to the `findings` table), so the live stream is the only way they reach the dashboard. Its socket is upgraded only after the Worker has checked the ticket and access in D1, which takes seconds while D1 is busy with the runner's events. The runner may already be sending results by then.
+
+The coordinator therefore numbers every message of a run (`seq`, from 1, within a stream `epoch`) and keeps recent ones in memory (`packages/edge/src/coordinator/runStreams.ts`):
+
+- Every message to the dashboard carries `seq` and `epoch`. Progress heartbeats are kept only as the latest one.
+- A connection may name the last message its dashboard took (`?after=<seq>&epoch=<epoch>`). The coordinator registers the socket and replays everything kept after that cursor in one synchronous step, so each message is either replayed or sent live, never neither. A first connection (no cursor) gets everything kept from the start of the run.
+- The first message on every connection is `{"type":"stream","epoch":…,"gap":…}`. `gap` is `true` when some messages after the cursor may no longer be kept: the buffer overflowed, or the coordinator restarted, which starts a new epoch (it is conservative there, as the coordinator cannot tell what the old epoch held). The dashboard then says some live results may be missing, instead of silently missing them.
+- The dashboard (`packages/web/src/services/streamCursor.ts`) drops any message it already took (same epoch, `seq` not above its cursor), because a replay and the live stream may overlap. It reconnects with its cursor after a drop. It does not end the scan from the API status while an open stream can still deliver the end.
+- Bounds: 5,000 messages and 2 MiB per run, 16 MiB and 256 runs in total, a small fixed share of the single coordinator's 128 MB isolate that serves every tenant. Sizes are counted conservatively: text with any non-ASCII character at two bytes per character, plus a fixed overhead per message. Ended runs are kept for 10 minutes and are evicted first; the stalled-scan watchdog pass frees them too. Dropping a running scan's buffer for lack of room is logged once per coordinator instance. A run the coordinator has no stream for is told how it ended from D1, after the upgrade, so the upgrade never waits on D1.
+
+Data lifetime: the buffer holds full result payloads (request and response previews, analyzer evidence) in the coordinator's memory for the length of the run plus up to 10 minutes, and replays them to anyone who can open the scan's stream, the same people who could see them live. Masking secrets in them is the runner's job, before they leave it (weak tokens, for example, arrive masked once #994 lands); the coordinator neither adds nor removes any.
+
+Non-goals: the buffer is in memory and does not survive a coordinator restart (the dashboard is told of the gap), and it replays no more than the bounds above.
+
+```mermaid
+sequenceDiagram
+    participant R as Runner
+    participant DO as Coordinator (Durable Object)
+    participant UI as Dashboard
+    R->>DO: result /welcome (seq 1)
+    Note over DO: numbered and kept, no dashboard socket yet
+    UI->>DO: connect /events (upgrade delayed by D1)
+    DO->>UI: stream greeting (gap false)
+    DO->>UI: replay seq 1 /welcome
+    R->>DO: result /users (seq 2)
+    DO->>UI: live seq 2 /users
+    Note over UI: connection drops
+    UI->>DO: connect /events?after=2&epoch=…
+    DO->>UI: greeting, then everything after seq 2
+```
 
 ## OpenAPI Safety Limits & OOM Protection
 

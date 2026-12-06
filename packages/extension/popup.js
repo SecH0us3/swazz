@@ -57,13 +57,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const lblIgnoredCountTab = document.getElementById('lbl-ignored-count-tab');
     const lblEndpointCountTab = document.getElementById('lbl-endpoint-count-tab');
     const crawlStatusMsg = document.getElementById('crawl-status-msg');
+    const lblCurrentSiteHost = document.getElementById('lbl-current-site-host');
+    const btnTrackSite = document.getElementById('btn-track-site');
+    const btnTrackOnlySite = document.getElementById('btn-track-only-site');
+    const domainChipsList = document.getElementById('domain-chips-list');
 
     let isRecording = false;
     let targetDomains = [];
     let capturedRequests = {};
+    let activeTabHost = null;
     let activeToken = null;
     let activeSwazzUrl = DEFAULT_SWAZZ_URL;
     let activeProjectId = null;
+    let activeProjectName = "";
     let projectsList = [];
     let droppedOutOfScope = 0;
     let droppedNoScope = 0;
@@ -84,6 +90,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnCloseSidepanel = document.getElementById('btn-close-sidepanel');
 
     if (isSidePanel) {
+        document.body.classList.add('sidepanel');
         if (linkOpenSidepanel) linkOpenSidepanel.classList.add('hidden');
         if (btnCloseSidepanel) {
             btnCloseSidepanel.classList.remove('hidden');
@@ -139,6 +146,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'projectId',
             'projectName',
             'syncCookies',
+            'replaceEndpoints',
             'crawlState'
         ], (state) => {
             isRecording = !!state.recording;
@@ -152,6 +160,7 @@ document.addEventListener('DOMContentLoaded', () => {
             activeToken = state.token || null;
             activeSwazzUrl = state.swazzUrl || DEFAULT_SWAZZ_URL;
             activeProjectId = state.projectId || null;
+            activeProjectName = state.projectName || "";
 
             // Sync toggle
             toggleRecord.checked = isRecording;
@@ -163,15 +172,19 @@ document.addEventListener('DOMContentLoaded', () => {
             inputToken.value = activeToken || '';
             inputDomains.value = targetDomains.join(', ');
 
-            // Sync syncCookies preference
+            // Sync syncCookies & replaceEndpoints preferences
             const chkSyncCookies = document.getElementById('chk-sync-cookies');
             if (chkSyncCookies) {
                 chkSyncCookies.checked = state.syncCookies !== false; // default to true
             }
+            const chkReplaceEndpoints = document.getElementById('chk-replace-endpoints');
+            if (chkReplaceEndpoints) {
+                chkReplaceEndpoints.checked = !!state.replaceEndpoints;
+            }
 
             // Sync connection card
             cardActiveProject.textContent = state.projectName || (activeProjectId ? `Project ID: ${activeProjectId.slice(0, 8)}...` : 'None Selected');
-            cardActiveDomains.textContent = targetDomains.length > 0 ? `Domains: ${targetDomains.join(', ')}` : 'Scope: Empty';
+            renderDomainChips();
 
             // Render endpoints first: it seeds the default selection that the
             // Sync and HAR buttons key off, so updating them before this would
@@ -180,6 +193,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             // Sync sync & export buttons state
             updateSyncButtonState();
+            updateTrackSiteUI();
             renderIgnoredHosts();
 
             // Load projects dropdown
@@ -232,13 +246,50 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function renderDomainChips() {
+        if (cardActiveDomains) {
+            cardActiveDomains.textContent = targetDomains.length > 0 ? `Domains: ${targetDomains.join(', ')}` : 'Scope: Empty';
+            cardActiveDomains.classList.toggle('hidden', targetDomains.length > 0);
+        }
+        if (!domainChipsList) return;
+        domainChipsList.innerHTML = '';
+        targetDomains.forEach((domain) => {
+            const chip = document.createElement('span');
+            chip.className = 'domain-chip';
+
+            const txt = document.createElement('span');
+            txt.className = 'domain-chip-text';
+            txt.textContent = domain;
+            txt.title = domain;
+
+            const rm = document.createElement('button');
+            rm.className = 'domain-chip-remove';
+            rm.type = 'button';
+            rm.textContent = '✕';
+            rm.title = `Remove ${domain} from scope`;
+            rm.addEventListener('click', () => {
+                targetDomains = targetDomains.filter(d => d !== domain);
+                inputDomains.value = targetDomains.join(', ');
+                chrome.storage.local.set({ targetDomains });
+                renderDomainChips();
+                updateScopeWarningUI();
+                updateSyncButtonState();
+                updateTrackSiteUI();
+            });
+
+            chip.appendChild(txt);
+            chip.appendChild(rm);
+            domainChipsList.appendChild(chip);
+        });
+    }
+
     function addDomainToScope(host) {
         const clean = host.trim().toLowerCase();
         if (!clean) return;
         if (!targetDomains.includes(clean)) {
             targetDomains.push(clean);
             inputDomains.value = targetDomains.join(', ');
-            cardActiveDomains.textContent = `Domains: ${targetDomains.join(', ')}`;
+            renderDomainChips();
         }
         // Only clear what this host accounted for; other ignored domains stay
         // visible so they are not silently forgotten.
@@ -255,6 +306,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         updateScopeWarningUI();
         updateSyncButtonState();
+        updateTrackSiteUI();
         renderIgnoredHosts();
     }
 
@@ -335,6 +387,7 @@ document.addEventListener('DOMContentLoaded', () => {
         chrome.storage.local.set({ recording: isRecording });
         updateRecordingUI();
         updateScopeWarningUI();
+        updateTrackSiteUI();
     });
 
     // Update domains in storage
@@ -344,9 +397,10 @@ document.addEventListener('DOMContentLoaded', () => {
             .filter(d => d.length > 0);
         targetDomains = domains;
         chrome.storage.local.set({ targetDomains: domains });
-        cardActiveDomains.textContent = domains.length > 0 ? `Domains: ${domains.join(', ')}` : 'Scope: Empty';
+        renderDomainChips();
         updateScopeWarningUI();
         updateSyncButtonState();
+        updateTrackSiteUI();
     });
 
     // Update Swazz URL
@@ -377,9 +431,11 @@ document.addEventListener('DOMContentLoaded', () => {
         
         const updates = { projectId: activeProjectId };
         if (selectedProj) {
+            activeProjectName = selectedProj.name;
             updates.projectName = selectedProj.name;
             cardActiveProject.textContent = selectedProj.name;
         } else {
+            activeProjectName = "";
             updates.projectName = "";
             cardActiveProject.textContent = "None Selected";
         }
@@ -487,8 +543,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (activeProjectId) {
                 const activeP = projectsList.find(p => p.id === activeProjectId);
                 if (activeP) {
+                    activeProjectName = activeP.name;
                     chrome.storage.local.set({ projectName: activeP.name });
                     cardActiveProject.textContent = activeP.name;
+                    updateSyncButtonState();
                 }
             }
 
@@ -501,14 +559,74 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Auto-detect current active tab and suggest adding its domain
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs && tabs[0]) {
-            try {
-                const tabUrl = new URL(tabs[0].url);
-                const host = tabUrl.host;
-                
-                if (tabUrl.protocol.startsWith('http')) {
+    function isHostInScope(host, domains) {
+        if (!host || !domains || domains.length === 0) return false;
+        const scopeApi = (typeof window !== 'undefined' && window.SwazzScope) || {};
+        if (typeof scopeApi.isDomainTargeted === 'function') {
+            return scopeApi.isDomainTargeted(host, domains);
+        }
+        const cleanHost = String(host).trim().toLowerCase().split(':')[0];
+        return domains.some(t => {
+            const target = String(t).trim().toLowerCase().split(':')[0];
+            return target && (cleanHost === target || cleanHost.endsWith('.' + target));
+        });
+    }
+
+    function updateTrackSiteUI() {
+        if (!btnTrackSite || !lblCurrentSiteHost) return;
+        if (!activeTabHost) {
+            lblCurrentSiteHost.textContent = 'No active web page';
+            lblCurrentSiteHost.title = '';
+            btnTrackSite.disabled = true;
+            btnTrackSite.textContent = '🎯 Track this site';
+            btnTrackSite.classList.remove('tracking');
+            btnTrackSite.title = '';
+            if (btnTrackOnlySite) btnTrackOnlySite.classList.add('hidden');
+            return;
+        }
+
+        lblCurrentSiteHost.textContent = activeTabHost;
+        lblCurrentSiteHost.title = activeTabHost;
+        btnTrackSite.disabled = false;
+
+        const inScope = isHostInScope(activeTabHost, targetDomains);
+        const cleanActive = activeTabHost.trim().toLowerCase();
+        const hasOtherDomains = targetDomains.some(d => d.trim().toLowerCase() !== cleanActive);
+        if (btnTrackOnlySite) {
+            btnTrackOnlySite.classList.toggle('hidden', !hasOtherDomains);
+        }
+
+        if (inScope && isRecording) {
+            btnTrackSite.textContent = '✓ Tracking';
+            btnTrackSite.classList.add('tracking');
+            btnTrackSite.title = 'Click to remove this site from scope';
+        } else if (inScope && !isRecording) {
+            btnTrackSite.textContent = '▶ Start tracking';
+            btnTrackSite.classList.remove('tracking');
+            btnTrackSite.title = 'Site is in scope — click to start recording';
+        } else {
+            btnTrackSite.textContent = '🎯 Track this site';
+            btnTrackSite.classList.remove('tracking');
+            btnTrackSite.title = 'Add this site to scope and start recording';
+        }
+    }
+
+    function refreshActiveTab() {
+        if (!chrome.tabs || !chrome.tabs.query) return;
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            let host = null;
+            if (tabs && tabs[0] && tabs[0].url) {
+                try {
+                    const tabUrl = new URL(tabs[0].url);
+                    if (tabUrl.protocol.startsWith('http')) {
+                        host = tabUrl.host;
+                    }
+                } catch (e) {}
+            }
+            activeTabHost = host;
+
+            if (helperCurrentTab) {
+                if (host) {
                     helperCurrentTab.textContent = 'Suggest active tab: ';
                     const strong = document.createElement('strong');
                     strong.id = 'btn-add-host';
@@ -516,14 +634,90 @@ document.addEventListener('DOMContentLoaded', () => {
                     strong.style.textDecoration = 'underline';
                     strong.textContent = host;
                     helperCurrentTab.appendChild(strong);
-
                     strong.addEventListener('click', () => {
                         addDomainToScope(host);
                     });
+                } else {
+                    helperCurrentTab.innerHTML = 'Suggest active tab: <strong>None</strong>';
                 }
-            } catch (e) {}
-        }
-    });
+            }
+
+            updateTrackSiteUI();
+        });
+    }
+
+    if (btnTrackSite) {
+        btnTrackSite.addEventListener('click', () => {
+            if (!activeTabHost) return;
+            const inScope = isHostInScope(activeTabHost, targetDomains);
+            if (inScope && isRecording) {
+                const scopeApi = (typeof window !== 'undefined' && window.SwazzScope) || {};
+                const stripHost = scopeApi.stripPort || ((d) => String(d).trim().toLowerCase().split(':')[0]);
+                const cleanActive = stripHost(activeTabHost);
+                const exactClean = activeTabHost.trim().toLowerCase();
+                const hasExact = targetDomains.some(d => d.trim().toLowerCase() === exactClean);
+
+                targetDomains = targetDomains.filter(d => {
+                    const dl = d.trim().toLowerCase();
+                    if (hasExact) return dl !== exactClean;
+                    const dt = stripHost(d);
+                    return !(dt && (cleanActive === dt || cleanActive.endsWith('.' + dt)));
+                });
+
+                inputDomains.value = targetDomains.join(', ');
+                renderDomainChips();
+                chrome.storage.local.set({ targetDomains });
+                updateScopeWarningUI();
+                updateSyncButtonState();
+                updateTrackSiteUI();
+            } else {
+                if (!inScope) {
+                    addDomainToScope(activeTabHost);
+                }
+                if (!isRecording) {
+                    isRecording = true;
+                    toggleRecord.checked = true;
+                    chrome.storage.local.set({ recording: true });
+                    updateRecordingUI();
+                    updateScopeWarningUI();
+                }
+                updateTrackSiteUI();
+            }
+        });
+    }
+
+    if (btnTrackOnlySite) {
+        btnTrackOnlySite.addEventListener('click', () => {
+            if (!activeTabHost) return;
+            const clean = activeTabHost.trim().toLowerCase();
+            targetDomains = [clean];
+            inputDomains.value = clean;
+            isRecording = true;
+            toggleRecord.checked = true;
+            chrome.storage.local.set({ targetDomains, recording: true });
+            renderDomainChips();
+            updateRecordingUI();
+            updateScopeWarningUI();
+            updateSyncButtonState();
+            updateTrackSiteUI();
+        });
+    }
+
+    if (chrome.tabs && chrome.tabs.onActivated) {
+        chrome.tabs.onActivated.addListener(() => refreshActiveTab());
+    }
+    if (chrome.tabs && chrome.tabs.onUpdated) {
+        chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+            if (tab && tab.active && (changeInfo.url || changeInfo.status === 'complete')) {
+                refreshActiveTab();
+            }
+        });
+    }
+    if (chrome.windows && chrome.windows.onFocusChanged) {
+        chrome.windows.onFocusChanged.addListener(() => refreshActiveTab());
+    }
+
+    refreshActiveTab();
 
     // Clear recorded endpoints
     btnClearEndpoints.addEventListener('click', () => {
@@ -589,6 +783,30 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    function extractBodyParamSummary(req) {
+        const raw = (req.bodyVariations && req.bodyVariations.length > 0) ? req.bodyVariations[0] : '';
+        if (!raw) return null;
+        const ct = Object.entries(req.headers || {}).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || '';
+        const lowerCt = String(ct).toLowerCase();
+        if (lowerCt.includes('x-www-form-urlencoded') || (!lowerCt.includes('json') && /^[^=\s]+=[^&]*(&[^=\s]+=[^&]*)*$/.test(raw))) {
+            try {
+                const entries = [];
+                new URLSearchParams(raw).forEach((v, k) => entries.push([k, v]));
+                if (entries.length > 0) return { kind: 'form', count: entries.length, entries };
+            } catch (e) {}
+        }
+        if (lowerCt.includes('json') || raw.trim().startsWith('{')) {
+            try {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    const entries = Object.entries(parsed).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]);
+                    if (entries.length > 0) return { kind: 'json', count: entries.length, entries };
+                }
+            } catch (e) {}
+        }
+        return null;
+    }
+
     // Render list of captured endpoints (C3, C4)
     function renderEndpoints() {
         const allKeys = Object.keys(capturedRequests);
@@ -609,7 +827,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!req) return false;
             const methodMatch = (req.method || '').toLowerCase().includes(searchQuery);
             const pathMatch = (req.path || '').toLowerCase().includes(searchQuery);
-            return methodMatch || pathMatch;
+            const hostMatch = (req.host || '').toLowerCase().includes(searchQuery);
+            return methodMatch || pathMatch || hostMatch;
         });
 
         let selectedCount = 0;
@@ -617,8 +836,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (selectedKeys.has(k)) selectedCount++;
         });
         if (lblSelectedCount) {
-            lblSelectedCount.textContent = `(${selectedCount} selected)`;
+            lblSelectedCount.textContent = `(${selectedCount})`;
         }
+
+        const distinctHosts = new Set(
+            allKeys.map(k => capturedRequests[k] && capturedRequests[k].host).filter(Boolean)
+        );
+        const showHostSubtitle = distinctHosts.size > 1;
 
         if (chkSelectAll) {
             chkSelectAll.checked = allKeys.length > 0 && selectedCount === allKeys.length;
@@ -715,7 +939,20 @@ document.addEventListener('DOMContentLoaded', () => {
             rightSide.style.gap = '6px';
             rightSide.style.flexShrink = '0';
 
-            // Response status chips (C4)
+            // Response status chips + param pills (C4)
+            const bodySummary = extractBodyParamSummary(req);
+            if (bodySummary) {
+                const paramPill = document.createElement('span');
+                paramPill.className = 'badge-params';
+                paramPill.textContent = `${bodySummary.kind}: ${bodySummary.count}`;
+                rightSide.appendChild(paramPill);
+            } else if (req.queryKeys && req.queryKeys.length > 0) {
+                const qPill = document.createElement('span');
+                qPill.className = 'badge-params';
+                qPill.textContent = `query: ${req.queryKeys.length}`;
+                rightSide.appendChild(qPill);
+            }
+
             if (req.statuses && Object.keys(req.statuses).length > 0) {
                 const chipsContainer = document.createElement('div');
                 chipsContainer.className = 'status-chips-container';
@@ -743,6 +980,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
             itemRow.appendChild(rightSide);
             item.appendChild(itemRow);
+
+            if (showHostSubtitle && req.host) {
+                const hostLbl = document.createElement('div');
+                hostLbl.className = 'item-host-label';
+                hostLbl.textContent = req.host;
+                item.appendChild(hostLbl);
+            }
 
             // Row click toggles expansion
             itemRow.style.cursor = 'pointer';
@@ -782,9 +1026,34 @@ document.addEventListener('DOMContentLoaded', () => {
             queryKeysSection.appendChild(qkValue);
             detailsContainer.appendChild(queryKeysSection);
 
-            // Body sample
+            // Body sample (structured key-value list when form/JSON, otherwise raw text)
             const bodySample = (req.bodyVariations && req.bodyVariations.length > 0) ? req.bodyVariations[0] : (req.lastResponse && req.lastResponse.bodySample ? req.lastResponse.bodySample : "");
-            if (bodySample) {
+            if (bodySummary && bodySummary.entries.length > 0) {
+                const bodySection = document.createElement('div');
+                bodySection.className = 'item-detail-section';
+                const bodyLabel = document.createElement('span');
+                bodyLabel.className = 'item-detail-label';
+                bodyLabel.textContent = `Captured Body Parameters (${bodySummary.entries.length}):`;
+                const kvList = document.createElement('div');
+                kvList.className = 'kv-list';
+                bodySummary.entries.forEach(([k, v]) => {
+                    const kvRow = document.createElement('div');
+                    kvRow.className = 'kv-row';
+                    const kvKey = document.createElement('span');
+                    kvKey.className = 'kv-key';
+                    kvKey.textContent = `${k} =`;
+                    const kvVal = document.createElement('span');
+                    kvVal.className = 'kv-val';
+                    const strVal = String(v ?? '');
+                    kvVal.textContent = strVal.length > 120 ? strVal.slice(0, 120) + '...' : strVal;
+                    kvRow.appendChild(kvKey);
+                    kvRow.appendChild(kvVal);
+                    kvList.appendChild(kvRow);
+                });
+                bodySection.appendChild(bodyLabel);
+                bodySection.appendChild(kvList);
+                detailsContainer.appendChild(bodySection);
+            } else if (bodySample) {
                 const bodySection = document.createElement('div');
                 bodySection.className = 'item-detail-section';
                 const bodyLabel = document.createElement('span');
@@ -812,6 +1081,17 @@ document.addEventListener('DOMContentLoaded', () => {
         const hasSelected = selectedCount > 0;
 
         btnSyncSwazz.disabled = !(hasProject && hasToken && hasSelected);
+        if (!hasToken) {
+            btnSyncSwazz.textContent = '🔑 Sign in to Swazz to Sync';
+        } else if (!hasProject) {
+            btnSyncSwazz.textContent = '📁 Select a Project to Sync';
+        } else if (!hasSelected) {
+            btnSyncSwazz.textContent = '☑ Select Endpoints to Sync';
+        } else {
+            const projLabel = activeProjectName ? ` → ${activeProjectName}` : '';
+            btnSyncSwazz.textContent = `🚀 Sync ${selectedCount} endpoint${selectedCount === 1 ? '' : 's'}${projLabel}`;
+        }
+
         if (btnExportHar) {
             btnExportHar.disabled = !hasSelected;
         }
@@ -949,54 +1229,61 @@ document.addEventListener('DOMContentLoaded', () => {
             });
 
             if (!configRes.ok) throw new Error("Failed to retrieve project configuration.");
-            const currentConfig = await configRes.json();
+            const configResponse = await configRes.json();
+            // GET /api/projects/:id/config returns { config: {...}, cron_schedule, last_run_at }
+            const currentConfig = (configResponse && configResponse.config && typeof configResponse.config === 'object')
+                ? { ...configResponse.config }
+                : {};
 
-            // 4. Merge new endpoints into existing config
-            const existingEndpoints = currentConfig.endpoints || [];
-            const mergedEndpoints = [...existingEndpoints];
+            // 4. Merge or replace endpoints in config
+            const chkReplaceEndpoints = document.getElementById('chk-replace-endpoints');
+            const replaceEndpoints = !!(chkReplaceEndpoints && chkReplaceEndpoints.checked);
+            if (replaceEndpoints) {
+                currentConfig.endpoints = parsedEndpoints;
+            } else {
+                const existingEndpoints = Array.isArray(currentConfig.endpoints) ? currentConfig.endpoints : [];
+                const mergedEndpoints = [...existingEndpoints];
 
-            parsedEndpoints.forEach(newEp => {
-                const matchIndex = mergedEndpoints.findIndex(existingEp => 
-                    existingEp.method.toUpperCase() === newEp.method.toUpperCase() && 
-                    existingEp.path === newEp.path
-                );
+                parsedEndpoints.forEach(newEp => {
+                    const matchIndex = mergedEndpoints.findIndex(existingEp => 
+                        existingEp.method.toUpperCase() === newEp.method.toUpperCase() && 
+                        existingEp.path === newEp.path
+                    );
 
-                if (matchIndex >= 0) {
-                    mergedEndpoints[matchIndex] = mergeEndpointDefs(mergedEndpoints[matchIndex], newEp);
-                } else {
-                    mergedEndpoints.push(newEp);
-                }
-            });
+                    if (matchIndex >= 0) {
+                        mergedEndpoints[matchIndex] = mergeEndpointDefs(mergedEndpoints[matchIndex], newEp);
+                    } else {
+                        mergedEndpoints.push(newEp);
+                    }
+                });
 
-            currentConfig.endpoints = mergedEndpoints;
+                currentConfig.endpoints = mergedEndpoints;
+            }
 
             let capturedBaseUrl = parseData.basePath || null;
             if (!capturedBaseUrl) {
                 try {
-                    const stored = await new Promise(r => chrome.storage.local.get(['targetDomains'], r));
-                    const domains = stored.targetDomains || [];
-                    if (domains.length > 0) {
-                        // Take the scheme from traffic we actually saw; assuming
-                        // https made the runner fail the TLS handshake against a
-                        // plain-http local target.
-                        const sample = Object.values(capturedRequests)[0];
-                        let scheme = 'https';
+                    const firstHttpReq = Object.values(selectedMap).find(r => {
                         try {
-                            if (sample && sample.exampleUrl) {
-                                scheme = new URL(sample.exampleUrl).protocol.replace(':', '');
-                            } else if (/^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(domains[0])) {
-                                scheme = 'http';
-                            }
-                        } catch {}
-                        capturedBaseUrl = `${scheme}://${domains[0]}`;
+                            const u = new URL(r && r.exampleUrl);
+                            return u.protocol === 'http:' || u.protocol === 'https:';
+                        } catch { return false; }
+                    });
+                    if (firstHttpReq) {
+                        capturedBaseUrl = new URL(firstHttpReq.exampleUrl).origin;
+                    } else {
+                        const stored = await new Promise(r => chrome.storage.local.get(['targetDomains'], r));
+                        const domains = stored.targetDomains || [];
+                        if (domains.length > 0) {
+                            const scheme = /^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(domains[0]) ? 'http' : 'https';
+                            capturedBaseUrl = `${scheme}://${domains[0]}`;
+                        }
                     }
                 } catch {}
             }
 
             if (capturedBaseUrl) {
-                if (!currentConfig.base_url) {
-                    currentConfig.base_url = capturedBaseUrl;
-                }
+                currentConfig.base_url = capturedBaseUrl;
                 if (!currentConfig.swagger_url) {
                     currentConfig.swagger_url = capturedBaseUrl;
                 }
@@ -1038,6 +1325,32 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (!saveRes.ok) throw new Error("Failed to save merged configuration.");
 
+            // Notify any open Swazz Dashboard tabs so they reload the updated config live
+            try {
+                const dashboardOrigin = new URL(activeSwazzUrl).origin;
+                if (chrome.tabs && chrome.tabs.query && chrome.tabs.sendMessage) {
+                    chrome.tabs.query({ url: `${dashboardOrigin}/*` }, (tabs) => {
+                        if (chrome.runtime && chrome.runtime.lastError) return;
+                        (tabs || []).forEach(tab => {
+                            chrome.tabs.sendMessage(
+                                tab.id,
+                                {
+                                    source: 'swazz-detector',
+                                    type: 'config_synced',
+                                    data: {
+                                        projectId: activeProjectId,
+                                        endpointCount: parsedEndpoints.length,
+                                        baseUrl: capturedBaseUrl || ''
+                                    }
+                                },
+                                { frameId: 0 },
+                                () => { void (chrome.runtime && chrome.runtime.lastError); }
+                            );
+                        });
+                    });
+                }
+            } catch (e) {}
+
             showSyncStatus(`✅ Successfully synced ${parsedEndpoints.length} endpoints!`, "success");
         } catch (err) {
             console.error("Sync failed:", err);
@@ -1063,8 +1376,19 @@ document.addEventListener('DOMContentLoaded', () => {
             mergedSchema.type = "object";
         }
 
-        return {
+        let mergedExample = oldEp.example;
+        if (newEp.example !== undefined) {
+            if (oldEp.example && typeof oldEp.example === 'object' && !Array.isArray(oldEp.example)
+                && newEp.example && typeof newEp.example === 'object' && !Array.isArray(newEp.example)) {
+                mergedExample = { ...oldEp.example, ...newEp.example };
+            } else if (oldEp.example === undefined) {
+                mergedExample = newEp.example;
+            }
+        }
+
+        const merged = {
             ...oldEp,
+            contentType: newEp.contentType || oldEp.contentType,
             schema: mergedSchema,
             queryParams: {
                 ...(oldEp.queryParams || {}),
@@ -1075,6 +1399,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 ...(newEp.headerParams || {})
             }
         };
+        if (mergedExample !== undefined) {
+            merged.example = mergedExample;
+        }
+        return merged;
     }
 
     // Storage listener for live updates
@@ -1094,13 +1422,15 @@ document.addEventListener('DOMContentLoaded', () => {
             toggleRecord.checked = isRecording;
             updateRecordingUI();
             updateScopeWarningUI();
+            updateTrackSiteUI();
         }
         if (changes.targetDomains) {
             targetDomains = changes.targetDomains.newValue || [];
             inputDomains.value = targetDomains.join(', ');
-            cardActiveDomains.textContent = targetDomains.length > 0 ? `Domains: ${targetDomains.join(', ')}` : 'Scope: Empty';
+            renderDomainChips();
             updateScopeWarningUI();
             updateSyncButtonState();
+            updateTrackSiteUI();
         }
         if (changes.droppedOutOfScope !== undefined) {
             droppedOutOfScope = changes.droppedOutOfScope.newValue || 0;
@@ -1116,6 +1446,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (changes.projectId || changes.projectName) {
             chrome.storage.local.get(['projectId', 'projectName'], (state) => {
                 activeProjectId = state.projectId || null;
+                activeProjectName = state.projectName || "";
                 cardActiveProject.textContent = state.projectName || (activeProjectId ? `Project ID: ${activeProjectId.slice(0, 8)}...` : 'None Selected');
                 updateSyncButtonState();
             });
@@ -1148,15 +1479,23 @@ document.addEventListener('DOMContentLoaded', () => {
                 showCrawlStatus("Initiating crawl on active tab...", "info");
                 btnCrawlTab.disabled = true;
 
-                chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-                    if (!tabs || tabs.length === 0) {
-                        showCrawlStatus("No active tab found.", "error");
-                        btnCrawlTab.disabled = false;
-                        return;
-                    }
-                    const activeTab = tabs[0];
-                    chrome.tabs.sendMessage(activeTab.id, { source: 'swazz-detector', type: 'start_crawl', tabId: activeTab.id }, (response) => {
+                const sendStartCrawl = (tabId, allowInjectRetry) => {
+                    chrome.tabs.sendMessage(tabId, { source: 'swazz-detector', type: 'start_crawl', tabId }, { frameId: 0 }, (response) => {
                         if (chrome.runtime.lastError) {
+                            if (allowInjectRetry && chrome.scripting && chrome.scripting.executeScript) {
+                                chrome.scripting.executeScript(
+                                    { target: { tabId, frameIds: [0] }, files: ['scope.js', 'content.js'] },
+                                    () => {
+                                        if (chrome.runtime.lastError) {
+                                            showCrawlStatus("Could not communicate with tab. Make sure the page is fully loaded and refresh it.", "error");
+                                            btnCrawlTab.disabled = false;
+                                            return;
+                                        }
+                                        sendStartCrawl(tabId, false);
+                                    }
+                                );
+                                return;
+                            }
                             showCrawlStatus("Could not communicate with tab. Make sure the page is fully loaded and refresh it.", "error");
                             btnCrawlTab.disabled = false;
                             return;
@@ -1171,6 +1510,35 @@ document.addEventListener('DOMContentLoaded', () => {
                             btnCrawlTab.disabled = false;
                         }
                     });
+                };
+
+                chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                    if (!tabs || tabs.length === 0) {
+                        showCrawlStatus("No active tab found.", "error");
+                        btnCrawlTab.disabled = false;
+                        return;
+                    }
+                    const activeTab = tabs[0];
+                    let tabHost = null;
+                    try {
+                        const u = new URL(activeTab.url || '');
+                        if (u.protocol === 'http:' || u.protocol === 'https:') {
+                            tabHost = u.host;
+                        }
+                    } catch (e) {}
+
+                    if (!tabHost) {
+                        showCrawlStatus("Open an HTTP/HTTPS page to crawl.", "error");
+                        btnCrawlTab.disabled = false;
+                        return;
+                    }
+                    if (!isHostInScope(tabHost, targetDomains)) {
+                        showCrawlStatus("Current site is not in scope. Click 'Track this site' first.", "error");
+                        btnCrawlTab.disabled = false;
+                        return;
+                    }
+
+                    sendStartCrawl(activeTab.id, true);
                 });
             });
         });
@@ -1212,11 +1580,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Sync cookies checkbox listener
+    // Sync cookies & replace endpoints checkbox listeners
     const chkSyncCookies = document.getElementById('chk-sync-cookies');
     if (chkSyncCookies) {
         chkSyncCookies.addEventListener('change', () => {
             chrome.storage.local.set({ syncCookies: chkSyncCookies.checked });
+        });
+    }
+    const chkReplaceEndpoints = document.getElementById('chk-replace-endpoints');
+    if (chkReplaceEndpoints) {
+        chkReplaceEndpoints.addEventListener('change', () => {
+            chrome.storage.local.set({ replaceEndpoints: chkReplaceEndpoints.checked });
         });
     }
 

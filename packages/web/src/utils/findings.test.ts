@@ -8,6 +8,18 @@ import { categorizeFinding } from './findings.js';
 import type { AnalysisFinding } from '../types.js';
 
 describe('findings utility', () => {
+    it('groups every weak-token finding under one title, whatever its message', () => {
+        for (const message of ['The API issued a JWT access token without an exp claim', 'The API issued a session token that is guessable']) {
+            const result = categorizeFinding({ ruleId: 'swazz/weak-token', level: 'warning', message });
+            expect(result).toEqual({ title: 'Weak Session Token', key: 'weak_token', color: 'var(--color-warning)' });
+        }
+    });
+
+    it('groups deprecated-api-leak findings as informational', () => {
+        const result = categorizeFinding({ ruleId: 'swazz/deprecated-api-leak', level: 'note', message: 'GET /v1/users is marked deprecated' });
+        expect(result).toEqual({ title: 'Deprecated API Still Served', key: 'deprecated_api_leak', color: 'var(--color-info)' });
+    });
+
     it('should categorize reflected-xss finding correctly', () => {
         const finding: AnalysisFinding = {
             ruleId: 'swazz/reflected-xss',
@@ -70,6 +82,18 @@ describe('findings utility', () => {
         expect(result.color).toBe('var(--color-error)');
         expect(result.title).toBe('CRLF / Header Injection');
         expect(result.key).toBe('crlf_injection');
+    });
+
+    it('should categorize swazz/open-redirect rule directly', () => {
+        const finding: AnalysisFinding = {
+            ruleId: 'swazz/open-redirect',
+            level: 'error',
+            message: 'Open redirect: GET /%2fevil.com is redirected to the external host evil.com.'
+        };
+        const result = categorizeFinding(finding);
+        expect(result.color).toBe('var(--color-error)');
+        expect(result.title).toBe('Open Redirect');
+        expect(result.key).toBe('open_redirect');
     });
 
     it('should categorize swazz/cors-misconfig and swazz/header-injection rules directly', () => {

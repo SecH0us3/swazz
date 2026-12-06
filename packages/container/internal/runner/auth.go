@@ -31,6 +31,13 @@ import (
 )
 
 func (r *Runner) ExecuteAuthSequence(ctx context.Context, sequence []swagger.AuthStep, initialHeaders map[string]string, initialCookies map[string]string) (map[string]string, map[string]string, error) {
+	return r.executeAuthSequence(ctx, sequence, initialHeaders, initialCookies, nil)
+}
+
+// executeAuthSequence is ExecuteAuthSequence that, with a non-nil issued, also records in it
+// which headers and cookies the sequence set, and the step whose response they came from (see
+// credentialKey).
+func (r *Runner) executeAuthSequence(ctx context.Context, sequence []swagger.AuthStep, initialHeaders map[string]string, initialCookies map[string]string, issued map[string]credentialOrigin) (map[string]string, map[string]string, error) {
 	cfg := r.config
 	headers := make(map[string]string)
 	cookies := make(map[string]string)
@@ -210,12 +217,16 @@ func (r *Runner) ExecuteAuthSequence(ctx context.Context, sequence []swagger.Aut
 		}
 
 		if cfg.Settings.Debug {
-			// codeql[go/request-forgery] false positive: fuzzer auth
-			dump, _ := httputil.DumpResponse(resp, false) //lgtm[go/request-forgery]
-			r.logDebug("--- [DEBUG] Auth Response ---\n%s\n-----------------------------", string(dump))
+			r.logDebug("--- [DEBUG] Auth Response ---\n%s\n-----------------------------", dumpResponseMasked(resp))
 		}
 
 		r.logDebug("[Auth] Step %d: %s %s -> %d", i+1, step.Method, fullURL, resp.StatusCode)
+		origin := credentialOrigin{method: strings.ToUpper(req.Method), path: req.URL.Path, status: resp.StatusCode}
+		record := func(key string) {
+			if issued != nil {
+				issued[key] = origin
+			}
+		}
 
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
 		safenet.DrainBody(resp.Body, safenet.MaxDrainBytes)
@@ -242,6 +253,7 @@ func (r *Runner) ExecuteAuthSequence(ctx context.Context, sequence []swagger.Aut
 
 			if shouldSave {
 				cookies[cookie.Name] = cookie.Value
+				record(credentialKey("cookie", cookie.Name))
 				r.logDebug("[Auth] Saved cookie: %s", cookie.Name)
 			}
 		}
@@ -263,6 +275,7 @@ func (r *Runner) ExecuteAuthSequence(ctx context.Context, sequence []swagger.Aut
 				if val != nil {
 					strVal := fmt.Sprintf("%v", val)
 					headers[headerName] = strVal
+					record(credentialKey("header", headerName))
 					r.logDebug("[Auth] Extracted %s -> Header %s", jsonKey, headerName)
 				}
 			}
@@ -287,7 +300,8 @@ func (r *Runner) ExecuteAuthSequence(ctx context.Context, sequence []swagger.Aut
 			r.configMu.RLock()
 			for hName, hValExpr := range step.SetHeaders {
 				headers[hName] = r.subVarsLocked(hValExpr)
-				r.logDebug("[Auth] Set Header %s = %q", hName, headers[hName])
+				record(credentialKey("header", hName))
+				r.logDebug("[Auth] Set Header %s = %q", hName, maskSensitiveString(headers[hName]))
 			}
 			r.configMu.RUnlock()
 		}
@@ -301,13 +315,15 @@ func (r *Runner) RunAuthSequence(ctx context.Context) error {
 	if len(r.config.AuthSequence) == 0 {
 		return nil
 	}
-	headers, cookies, err := r.ExecuteAuthSequence(ctx, r.config.AuthSequence, r.config.GlobalHeaders, r.config.Cookies)
+	issued := make(map[string]credentialOrigin)
+	headers, cookies, err := r.executeAuthSequence(ctx, r.config.AuthSequence, r.config.GlobalHeaders, r.config.Cookies, issued)
 	if err != nil {
 		return err
 	}
 	r.configMu.Lock()
 	r.config.GlobalHeaders = headers
 	r.config.Cookies = cookies
+	r.authIssued = issued
 	r.configMu.Unlock()
 
 	if r.config.MCPServer != nil {

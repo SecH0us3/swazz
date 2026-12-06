@@ -82,6 +82,20 @@ The entire stack is deployed on a single virtual machine (VM) using **Docker Com
    ```
    *(Ensure you configure Pages Custom Domain to match your `ALLOWED_ORIGINS` setting.)*
 
+#### Client-side routes {#frontend-spa-routing}
+
+Dashboard URLs such as `/projects/<id>/findings` or `/settings/security` are routes of the single-page app ([Dashboard URLs & deep links](./usage.md#dashboard-urls)): the server must answer them with `index.html`, or a reload or a shared link returns 404. The bundled setups already do:
+
+- **Cloudflare** (`packages/web/wrangler.jsonc`): `assets.run_worker_first` sends every request except the hashed bundles under `/assets/` and a few static downloads (`/screenshots/*`, `/swazz_demo.webm`, `/favicon.svg`, `/swazz-extension.zip`) through `worker.ts`, so all HTML, `/api/*` and `/health` get its Content-Security-Policy and security headers. Exclude only non-HTML files from it. The worker proxies `/api/*` and `/health` to the coordinator and serves everything else from the static assets:
+  - a file that exists (`/favicon.svg`, `/robots.txt`, …) is served as is;
+  - a dashboard route (`/`, `/projects/…`, `/settings/…`, `/about`, …) gets `index.html` with `200`, revalidated with the browser's `If-None-Match`/`If-Modified-Since` so a reload can get `304`;
+  - the invitation link `/accept-invite?token=…` gets `index.html` with `200` and `X-Robots-Tag: noindex`;
+  - another path opened in a browser gets `index.html` with `404` and `X-Robots-Tag: noindex` (the app opens its default view), and any other miss a plain `404`;
+  - a missing `/assets/*` file (a bundle from an older deploy) is a plain `404`, never `index.html`, so a stale tab fails loudly instead of parsing HTML as JavaScript.
+  The policy allows `worker-src 'self' blob:` because password sign-in and guest sign-in solve their proof-of-work challenge in a Web Worker built from a `blob:` URL; `script-src` allows only `'self'` and Turnstile (`https://challenges.cloudflare.com`), with no `'unsafe-inline'`. Cloudflare's **JavaScript Detections** (also used by Bot Fight Mode / Super Bot Fight Mode) injects an inline script into HTML responses, and this policy blocks it: the browser logs a CSP violation and the zone gets no JS detection signal. Turn JavaScript Detections off for the zone (Security → Bots → Configure), or accept that consciously; do not add `'unsafe-inline'` to `script-src` to make it run. Do not add `not_found_handling = "single-page-application"`: browser navigations then bypass the worker and get `index.html` without these headers.
+- **Docker / nginx** (`packages/web/nginx.conf`): `try_files $uri $uri/ /index.html`.
+- **Other servers**: add the equivalent fallback, keep `/api/*` proxied to the coordinator ahead of it, and send the same security headers on `index.html`.
+
 ### 4. Runner Agent Setup (Isolated VM) {#runner-agent-setup}
 1. Generate an Ed25519 keypair for the agent:
    ```bash

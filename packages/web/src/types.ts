@@ -39,6 +39,8 @@ export interface EndpointConfig {
     /** Content-Type for the request body (e.g. 'application/x-www-form-urlencoded'). */
     contentType?: string;
     example?: any;
+    /** The spec marks the operation `deprecated: true` (reported by swazz/deprecated-api-leak when still served). */
+    deprecated?: boolean;
 }
 
 // ─── Settings ───────────────────────────────────────────
@@ -49,6 +51,8 @@ export interface AnalysisFinding {
     level: 'error' | 'warning' | 'note';
     message: string;
     evidence?: string;
+    followUpUrl?: string;
+    followUpStatus?: number;
     owaspCategory?: string[];
     owaspApiCategory?: string[];
     cweIds?: string[];
@@ -100,9 +104,14 @@ export interface SwazzSettings {
     randomize_user_agent?: boolean;
     enable_adaptive_rate_limit?: boolean;
     enable_semantic_mutation?: boolean;
+    enable_auto_chaining?: boolean;
     enable_mcp_method_fuzzing?: boolean;
     enable_differential_analysis?: boolean;
     enable_security_headers_analysis?: boolean;
+    enable_eicar_probe?: boolean;
+    enable_upload_follow_up?: boolean;
+    /** Longest JWT access-token lifetime (hours) before swazz/weak-token reports it. Unset: 24; negative: off. */
+    weak_token_max_lifetime_hours?: number;
     use_llm_prepass?: boolean;
     waf_check_enabled?: boolean;
     enable_smart_triage?: boolean;
@@ -165,9 +174,12 @@ export const DEFAULT_SETTINGS: SwazzSettings = {
     randomize_user_agent: false,
     enable_adaptive_rate_limit: false,
     enable_semantic_mutation: true,
+    enable_auto_chaining: true,
     enable_mcp_method_fuzzing: true,
     enable_differential_analysis: false,
     enable_security_headers_analysis: false,
+    enable_eicar_probe: false,
+    enable_upload_follow_up: true,
     use_llm_prepass: false,
     waf_check_enabled: true,
     ai_gateway_url: '',

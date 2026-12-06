@@ -105,10 +105,25 @@
                             vQueryParams.push({ name, value: val });
                         });
 
-                        const postData = b ? {
-                            mimeType: reqMimeType,
-                            text: b
-                        } : undefined;
+                        let postData;
+                        if (b) {
+                            postData = {
+                                mimeType: reqMimeType,
+                                text: b
+                            };
+                            if (reqMimeType.toLowerCase().includes('x-www-form-urlencoded')) {
+                                const formParams = [];
+                                try {
+                                    const usp = new URLSearchParams(b);
+                                    usp.forEach((value, name) => {
+                                        formParams.push({ name, value });
+                                    });
+                                } catch (e) {}
+                                if (formParams.length > 0) {
+                                    postData.params = formParams;
+                                }
+                            }
+                        }
 
                         const contentObj = {
                             size: respBodyText ? respBodyText.length : 0,
@@ -252,9 +267,10 @@
 
             const method = (req.method || 'GET').toUpperCase();
             const isWebMcp = parsedUrl.protocol === 'webmcp:';
+            const host = isWebMcp ? '' : parsedUrl.host;
             const path = isWebMcp ? req.url : (parsedUrl.pathname || '/');
             const normalized = isWebMcp ? req.url : normalizePath(path);
-            const key = `${method}:${normalized}`;
+            const key = isWebMcp ? `${method}:${normalized}` : `${method}:${host}${normalized}`;
 
             const headers = {};
             if (Array.isArray(req.headers)) {
@@ -270,6 +286,7 @@
                 existing = {
                     key,
                     method,
+                    host,
                     path: normalized,
                     exampleUrl: req.url,
                     headers,

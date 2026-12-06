@@ -7,6 +7,8 @@ package runner
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httputil"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -14,8 +16,10 @@ import (
 	"sync"
 	"time"
 
+	"swazz-engine/internal/analyzer"
 	"swazz-engine/internal/license"
 	"swazz-engine/internal/logger"
+	"swazz-engine/internal/redact"
 	"swazz-engine/internal/swagger"
 )
 
@@ -218,22 +222,10 @@ func formatDuration(ms int64) string {
 	return fmt.Sprintf("%dh", hr)
 }
 
-// maskSensitiveString masks secret strings (tokens, keys, passwords).
+// maskSensitiveString masks secret strings (tokens, keys, passwords). It is redact.Secret, the
+// rule the analyzers' evidence uses too.
 func maskSensitiveString(s string) string {
-	if s == "" {
-		return ""
-	}
-	if strings.HasPrefix(strings.ToLower(s), "bearer ") {
-		token := s[7:]
-		if len(token) <= 6 {
-			return "Bearer ****"
-		}
-		return "Bearer " + token[:3] + "..." + token[len(token)-3:]
-	}
-	if len(s) <= 6 {
-		return "****"
-	}
-	return s[:2] + "..." + s[len(s)-2:]
+	return redact.Secret(s)
 }
 
 // isSensitiveHeader checks if a header name indicates sensitive authorization data.
@@ -496,6 +488,9 @@ func (r *Runner) logStartupSummary(profiles []swagger.FuzzingProfile) {
 	if r.config.Settings.RandomizeUserAgent {
 		modules = append(modules, "RandomUA")
 	}
+	if st := r.chain.Load(); r.config.Settings.AutoChainingEnabled() && st != nil && st.plan != nil {
+		modules = append(modules, fmt.Sprintf("AutoChain (%d waves, %d edges)", len(st.plan.Waves), st.plan.EdgeCount))
+	}
 	if len(r.config.Settings.ChainingRules) > 0 {
 		modules = append(modules, fmt.Sprintf("ChainingRules (%d)", len(r.config.Settings.ChainingRules)))
 	}
@@ -508,6 +503,11 @@ func (r *Runner) logStartupSummary(profiles []swagger.FuzzingProfile) {
 
 	if len(modules) > 0 {
 		r.logInfo("🛡️  Active Modules:       %s", strings.Join(modules, ", "))
+	}
+	if status, ok := r.oobStatus(); ok {
+		r.logInfo("🛰️  %s", status)
+	} else {
+		r.logWarn("[OOB] %s", status)
 	}
 	if r.config.Settings.Checkpoint != nil {
 		r.logInfo("🔄 Resuming Checkpoint:  Profile=%s | Endpoint=%s | Iteration=%d",
@@ -547,7 +547,8 @@ func (r *Runner) logCompletionSummary(stats swagger.RunStats) {
 
 	r.resultsMu.Lock()
 	resultsCount := len(r.allResults)
-	findingsCount := 0
+	// OOB findings come from callbacks, not from results the run keeps.
+	findingsCount := int(r.oobConfirmed.Load())
 	for _, res := range r.allResults {
 		findingsCount += len(res.AnalyzerFindings)
 	}
@@ -572,5 +573,53 @@ func (r *Runner) logCompletionSummary(stats swagger.RunStats) {
 	} else {
 		r.logInfo("✨ Security Findings:   Clean scan (0 analyzer findings)")
 	}
+	if status, ok := r.oobStatus(); !ok {
+		r.logWarn("[OOB] %s", status)
+	} else if r.oobCategoryRequested() {
+		r.logInfo("🛰️  OOB Callbacks:       %d confirmed", r.oobConfirmed.Load())
+	}
+	if n := r.oobDroppedCount(); n > 0 {
+		r.logWarn("[OOB] %d callbacks dropped at the OOB listeners' rate limit or connection cap; OOB results may be incomplete", n)
+	}
 	r.logInfo("════════════════════════════════════════════════════════════════")
+}
+
+// dumpResponseMasked is httputil.DumpResponse without the body, with the token-bearing headers
+// masked (Set-Cookie values, Authorization and other credential headers) so a debug log does not
+// carry the session tokens a response issues.
+func dumpResponseMasked(resp *http.Response) string {
+	if resp == nil {
+		return ""
+	}
+	masked := *resp
+	masked.Header = maskTokenHeaders(resp.Header)
+	dump, _ := httputil.DumpResponse(&masked, false)
+	return string(dump)
+}
+
+// maskTokenHeaders is a copy of h with every credential header value masked.
+func maskTokenHeaders(h http.Header) http.Header {
+	out := h.Clone()
+	for name, vs := range out {
+		switch {
+		case strings.EqualFold(name, "Set-Cookie"):
+			for i, v := range vs {
+				pair, attrs, hasAttrs := strings.Cut(v, ";")
+				if cname, cval, ok := strings.Cut(pair, "="); ok {
+					v = cname + "=" + maskSensitiveString(strings.TrimSpace(cval))
+					if hasAttrs {
+						v += ";" + attrs
+					}
+				} else {
+					v = maskSensitiveString(v)
+				}
+				vs[i] = v
+			}
+		case isSensitiveHeader(name) || analyzer.IsSessionCredentialName(name):
+			for i, v := range vs {
+				vs[i] = maskSensitiveString(v)
+			}
+		}
+	}
+	return out
 }

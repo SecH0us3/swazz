@@ -3,7 +3,7 @@
 // Swazz is licensed under the Business Source License 1.1 (BSL 1.1)
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
-import React, { useState } from 'react';
+import React from 'react';
 import { useAppStore } from '../store/appStore.js';
 import { AccountTab } from './UserSettings/AccountTab.js';
 import { SecurityTab } from './UserSettings/SecurityTab.js';
@@ -14,8 +14,9 @@ import { TrafficCaptureTab } from './UserSettings/TrafficCaptureTab.js';
 import { LicenseTab } from './UserSettings/LicenseTab.js';
 import { DocsLink, SettingsResourceLinks } from './Shared/DocsLink.js';
 import { DOCS } from '../utils/docsLinks.js';
+import type { UserSettingsSection } from '../utils/appRoute.js';
 
-type UserSettingsSubTab = 'account' | 'security' | 'danger' | 'admin' | 'mcp' | 'traffic_capture' | 'license';
+type UserSettingsSubTab = UserSettingsSection;
 
 // The documentation page that explains each settings section.
 export const USER_SETTINGS_DOCS: Record<UserSettingsSubTab, { label: string; href: string }> = {
@@ -29,7 +30,9 @@ export const USER_SETTINGS_DOCS: Record<UserSettingsSubTab, { label: string; hre
 };
 
 export function UserSettings() {
-    const [activeSubTab, setActiveSubTab] = useState<UserSettingsSubTab>('account');
+    // The section lives in the store so the URL can name it (see utils/appRoute.ts).
+    const activeSubTab = useAppStore(state => state.userSettingsSection);
+    const setActiveSubTab = (section: UserSettingsSubTab) => useAppStore.setState({ userSettingsSection: section });
 
     return (
         <div className="settings-page">

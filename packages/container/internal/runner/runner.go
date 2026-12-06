@@ -166,6 +166,8 @@ type Runner struct {
 	regexCache    map[string]*regexp.Regexp
 	regexCacheMu  sync.RWMutex
 
+	chain atomic.Pointer[autoChainState]
+
 	// Auth & CSRF — protected by their own fine-grained mutexes.
 	reauthMu        sync.Mutex
 	csrfMu          sync.RWMutex
@@ -173,13 +175,14 @@ type Runner struct {
 	lastProbeTime   time.Time
 
 	// Per-run baselines, results, and concurrency control.
-	sizeBaselines *sync.Map
-	timeBaselines *sync.Map
-	resultsMu     sync.Mutex
-	allResults    []*swagger.FuzzResult // see retainResult
-	retained      retainedResults
-	limiter       *ConcurrencyLimiter
-	gate          license.Gate
+	sizeBaselines  *sync.Map
+	timeBaselines  *sync.Map
+	requiredParams *RequiredParamTracker
+	resultsMu      sync.Mutex
+	allResults     []*swagger.FuzzResult // see retainResult
+	retained       retainedResults
+	limiter        *ConcurrencyLimiter
+	gate           license.Gate
 
 	analyzer *analyzer.AnalyzerRegistry
 	// detector harvests IDs from responses during a run and replays them in its BOLA phase.
@@ -194,12 +197,43 @@ type Runner struct {
 	sstiStore *sstistore.Store
 	// handOverOOB: the run's unanswered OOB tokens go to the coordinator when it ends (oob.go).
 	handOverOOB atomic.Bool
+	// oobReceiver: something delivers this run's OOB callbacks to it (the coordinator, or the
+	// CLI's own listener). Without it, callbacks to the OOB server are never seen (oob.go).
+	oobReceiver atomic.Bool
+	// oobDNSDomain is the zone of the run's DNS listener, if any (UseOOBListener).
+	oobDNSDomain string
+	// oobWait is how long the run waits for late callbacks after its last request (SetOOBWait).
+	oobWait atomic.Int64
+	// oobConfirmed counts the callbacks the run has reported.
+	oobConfirmed atomic.Int64
+	// oobHeld holds DNS interactions waiting for an HTTP one for the same token (oob.go).
+	oobHeldMu sync.Mutex
+	oobHeld   map[string]*heldOOB
+	// oobHeldClosed: the run has reported what it held and holds nothing more (flushHeldOOB).
+	oobHeldClosed bool
+	// oobReporting counts the OOB reports in progress (beginOOBReport).
+	oobReporting sync.WaitGroup
+	// oobDropped, when set, counts the callbacks the run's listeners dropped (SetOOBDropCounter).
+	oobDropped atomic.Pointer[func() int64]
 
 	mcpClient      mcp.Client
 	mcpMutex       sync.Mutex
 	mcpRateLimiter *mcp.RateLimiter
 
 	grpcClients sync.Map // map[string]*swazzGrpc.Client
+	// detectedUploadCategories holds per-run in-memory smart probing results (not persisted across checkpoints).
+	detectedUploadCategories sync.Map // map[string][]payloads.FileCategory
+	uploadFollowUpSeen       sync.Map // map[string]struct{}
+	uploadFollowUpCount      atomic.Int32
+
+	// authIssued holds the session headers and cookies the main auth sequence set (credentialKey),
+	// guarded by configMu; deprecatedOps the operations the spec marks deprecated, keyed
+	// "METHOD path", built by initRun and read-only during the run.
+	authIssued    map[string]credentialOrigin
+	deprecatedOps atomic.Pointer[map[string]bool]
+	// weakTokens is every weak token value swazz/weak-token found this run, masked in every
+	// result that leaves an executor (see token_redaction.go); cleared by initRun.
+	weakTokens weakTokenSet
 
 	proxyOnce   sync.Once
 	proxyClient atomic.Pointer[http.Client] // see proxiedClient
@@ -266,10 +300,17 @@ func New(config *swagger.Config, client *http.Client, gates ...license.Gate) *Ru
 		sstiStore:      sstistore.NewStore(),
 		sizeBaselines:  &sync.Map{},
 		timeBaselines:  &sync.Map{},
+		requiredParams: newRequiredParamTracker(),
 		state:          make(map[string]string),
 		regexCache:     make(map[string]*regexp.Regexp),
 		mcpRateLimiter: mcp.NewRateLimiter(100, 50),
 	}
+	r.oobWait.Store(int64(DefaultOOBWait))
+	// The engine itself must never request an OOB callback URL: following a target's redirect to
+	// one (an open redirect) would report the scanner's own request as the target's.
+	guarded := *r.client
+	guarded.CheckRedirect = r.oobRedirectGuard(guarded.CheckRedirect)
+	r.client = &guarded
 	r.oobStore.OnFirstDrop(func() {
 		r.logWarn("[OOB] The run has more pending OOB tokens than it keeps (%d); the oldest are dropped, and their callbacks will not be reported", oob.DefaultMaxEntries)
 	})
@@ -324,6 +365,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.afterInitHook != nil {
 		r.afterInitHook(runCtx)
 	}
+	r.inspectSessionCredentials()
 
 	if r.config.Settings.MaxScanDurationMin > 0 {
 		timerCtx, cancelTimer := context.WithCancel(runCtx)
@@ -363,8 +405,9 @@ func (r *Runner) Start(ctx context.Context) error {
 	r.calculateTotalPlanned(profiles)
 	r.logStartupSummary(profiles)
 
+	endpoints := r.activeEndpoints()
 	r.logDebug("Start run: len(endpoints)=%d, profiles=%v sizeBaselinesIsNil=%t",
-		len(r.config.Endpoints), profiles, r.sizeBaselines == nil)
+		len(endpoints), profiles, r.sizeBaselines == nil)
 
 	r.limiter.SetTarget(r.config.Settings.Concurrency)
 
@@ -383,7 +426,7 @@ func (r *Runner) Start(ctx context.Context) error {
 			}
 		}
 		endpointExists := false
-		for _, ep := range r.config.Endpoints {
+		for _, ep := range endpoints {
 			epKey := ep.Method + " " + ep.Path
 			if epKey == r.config.Settings.Checkpoint.Endpoint {
 				endpointExists = true
@@ -406,12 +449,12 @@ func (r *Runner) Start(ctx context.Context) error {
 	if resuming {
 		for _, profile := range profiles {
 			if string(profile) != resumeProfile {
-				for _, endpoint := range r.config.Endpoints {
+				for _, endpoint := range endpoints {
 					skippedRequests += int64(endpointRequests(profile, r.config.Settings, &endpoint))
 				}
 				continue
 			}
-			for _, endpoint := range r.config.Endpoints {
+			for _, endpoint := range endpoints {
 				epKey := endpoint.Method + " " + endpoint.Path
 				if epKey != resumeEndpoint {
 					skippedRequests += int64(endpointRequests(profile, r.config.Settings, &endpoint))
@@ -429,7 +472,8 @@ func (r *Runner) Start(ctx context.Context) error {
 		r.baselinePhase(runCtx)
 	} else {
 		// #nosec G115 -- Number of endpoints will never exceed int32 max
-		r.progress.completedEndpoints.Store(int32(len(r.config.Endpoints)))
+		r.progress.completedEndpoints.Store(int32(len(endpoints)))
+		r.seedResumeProducers(runCtx, profiles, resumeProfile, resumeEndpoint)
 	}
 
 	for profileIdx, profile := range profiles {
@@ -439,13 +483,13 @@ func (r *Runner) Start(ctx context.Context) error {
 
 		if resuming && string(profile) != resumeProfile {
 			// #nosec G115 -- Number of endpoints will never exceed int32 max
-			r.progress.completedEndpoints.Add(int32(len(r.config.Endpoints)))
+			r.progress.completedEndpoints.Add(int32(len(endpoints)))
 			continue
 		}
 
 		r.progress.currentProfile.Store(string(profile))
 
-		for epIdx, endpoint := range r.config.Endpoints {
+		for epIdx, endpoint := range endpoints {
 			if r.stopped() || runCtx.Err() != nil {
 				break
 			}
@@ -461,6 +505,7 @@ func (r *Runner) Start(ctx context.Context) error {
 			epStr := endpoint.Method + " " + endpoint.Path
 			gen := r.newGenerator(profile, epStr)
 			safeGen := r.newGenerator(swagger.ProfileRandom, epStr)
+			r.applyDetectedUploadCategories(epStr, gen, safeGen)
 
 			iterToSkip := 0
 			if resuming {
@@ -473,7 +518,9 @@ func (r *Runner) Start(ctx context.Context) error {
 	}
 
 	r.resultsMu.Lock()
-	candidates := replayCandidates(r.allResults)
+	// The replay phases resend the requests as they were sent, weak tokens and all; whatever
+	// they produce goes out through sendRequest and is masked again.
+	candidates := asSent(replayCandidates(r.allResults))
 	r.resultsMu.Unlock()
 
 	// The run's detector holds the IDs harvested from the responses above.
@@ -482,15 +529,19 @@ func (r *Runner) Start(ctx context.Context) error {
 	diffPhase := differential.NewPhase(r)
 	_ = diffPhase.Run(runCtx, candidates)
 
+	r.openRedirectPhase(runCtx)
+
 	r.rateLimitPhase(runCtx)
 
-	// Wait a brief grace period for any late OOB network interactions to complete
-	if !r.stopped() && r.oobStore.Size() > 0 {
+	// Wait a grace period for late OOB callbacks (a queue worker, a delayed job). Only a run whose
+	// callbacks reach it has anything to wait for.
+	// A DNS interaction held for its HTTP request (holdDNS) is waited for too.
+	if wait := time.Duration(r.oobWait.Load()); !r.stopped() && r.oobStore.Size()+r.oobHeldCount() > 0 && r.oobReceiver.Load() && wait > 0 {
 		r.announceOOBHandOver()
-		logger.Info("Waiting a 5-second grace period for pending OOB interactions...")
+		logger.Info("[OOB] Waiting %s for pending OOB interactions (%d token(s) unanswered, %d DNS lookup(s) awaiting their HTTP request)...", wait, r.oobStore.Size(), r.oobHeldCount())
 		select {
 		case <-runCtx.Done():
-		case <-time.After(5 * time.Second):
+		case <-time.After(wait):
 		}
 	}
 
@@ -505,77 +556,96 @@ func (r *Runner) baselinePhase(ctx context.Context) {
 	r.progress.currentProfile.Store("BASELINE")
 	r.Broadcast(Event{Type: EventProgress, Data: r.GetStats()})
 
-	var wg sync.WaitGroup
+	endpoints := r.activeEndpoints()
+	var waves [][]int
+	if st := r.chain.Load(); st != nil && st.plan != nil && len(st.plan.Waves) > 0 {
+		waves = st.plan.Waves
+	} else if len(endpoints) > 0 {
+		w := make([]int, len(endpoints))
+		for i := range endpoints {
+			w[i] = i
+		}
+		waves = [][]int{w}
+	}
 
-	for _, endpoint := range r.config.Endpoints {
-		r.waitIfPaused(ctx)
+	for _, wave := range waves {
 		if r.stopped() || ctx.Err() != nil {
 			break
 		}
-
-		key := fmt.Sprintf("%s %s", strings.ToUpper(endpoint.Method), endpoint.Path)
-		if _, alreadyDone := r.sizeBaselines.Load(key); alreadyDone {
-			r.progress.completedEndpoints.Add(1)
-			continue
-		}
-
-		if err := r.limiter.Acquire(ctx); err != nil {
-			break
-		}
-		wg.Add(1)
-
-		ep := endpoint
-		r.goWorker(func() {
-			defer r.limiter.Release()
-			defer wg.Done()
-
-			epKey := ep.Method + " " + ep.Path
-			r.progress.currentEndpoint.Store(epKey)
-			r.Broadcast(Event{Type: EventProgress, Data: r.GetStats()})
-
-			safeGen := r.newGenerator(swagger.ProfileRandom, epKey)
-
-			built := buildSafePayload(ep, safeGen)
-			resolvedPath := fillPathParamsFromMap(ep.Path, built.pathParams)
-
-			result := r.executeGeneratedRequest(
-				ctx,
-				r.config.BaseURL, resolvedPath, ep.Path, ep.Method,
-				r.config.GlobalHeaders, r.config.Cookies,
-				built.body,
-				swagger.FuzzingProfile("BASELINE"),
-				built.queryParams,
-				built.headers,
-				ep.ContentType, built.oobTokens,
-			)
-
-			r.logDebug("Baseline run: method=%s path=%s status=%d size=%d err=%v",
-				ep.Method, ep.Path, result.Status, result.ResponseSize, result.Error)
-
-			if result.Status >= 200 && result.Status < 300 {
-				r.recordSizeBaseline(ep.Method, ep.Path, result.ResponseSize)
-				r.recordTimeBaseline(ep.Method, ep.Path, result.Duration)
+		var wg sync.WaitGroup
+		for _, epIdx := range wave {
+			r.waitIfPaused(ctx)
+			if r.stopped() || ctx.Err() != nil {
+				break
+			}
+			endpoint := endpoints[epIdx]
+			key := fmt.Sprintf("%s %s", strings.ToUpper(endpoint.Method), endpoint.Path)
+			if _, alreadyDone := r.sizeBaselines.Load(key); alreadyDone {
+				r.progress.completedEndpoints.Add(1)
+				continue
 			}
 
-			// A result of a run that has ended (a worker finalise gave up waiting for) is dropped
-			// whole: not counted, streamed or kept.
-			if !r.sendStats(statsMsg{
-				result:           result,
-				currentIteration: 1,
-				totalIterations:  1,
-				endpoint:         epKey,
-				profile:          "BASELINE",
-			}) {
-				return
-			}
-			r.Broadcast(Event{Type: EventResult, Data: result})
+			sac := r.prepareEndpointPool(ctx, epIdx)
 
-			r.progress.completedEndpoints.Add(1)
-			r.Broadcast(Event{Type: EventProgress, Data: r.GetStats()})
-		})
+			if err := r.limiter.Acquire(ctx); err != nil {
+				break
+			}
+			wg.Add(1)
+
+			idx, ep, sacVals := epIdx, endpoint, sac
+			r.goWorker(func() {
+				defer r.limiter.Release()
+				defer wg.Done()
+
+				epKey := ep.Method + " " + ep.Path
+				r.progress.currentEndpoint.Store(epKey)
+				r.Broadcast(Event{Type: EventProgress, Data: r.GetStats()})
+
+				safeGen := r.newGenerator(swagger.ProfileRandom, epKey)
+				built := buildSafePayload(ep, safeGen)
+				r.overlayBindings(idx, &built, sacVals)
+				resolvedPath := fillPathParamsFromMap(ep.Path, built.pathParams)
+
+				result := r.executeGeneratedRequestPinned(
+					ctx,
+					r.config.BaseURL, resolvedPath, ep.Path, ep.Method,
+					r.config.GlobalHeaders, r.config.Cookies,
+					built.requestBody(),
+					swagger.FuzzingProfile("BASELINE"),
+					built.queryParams,
+					built.headers,
+					ep.ContentType, built.oobTokens, built.pinned,
+				)
+
+				r.maybeProbeUploadCategories(ctx, ep, epKey, resolvedPath, built, result.Status)
+
+				r.logDebug("Baseline run: method=%s path=%s status=%d size=%d err=%v",
+					ep.Method, ep.Path, result.Status, result.ResponseSize, result.Error)
+
+				if result.Status >= 200 && result.Status < 300 {
+					r.recordSizeBaseline(ep.Method, ep.Path, result.ResponseSize)
+					r.recordTimeBaseline(ep.Method, ep.Path, result.Duration)
+				}
+
+				// A result of a run that has ended (a worker finalise gave up waiting for) is dropped
+				// whole: not counted, streamed or kept.
+				if !r.sendStats(statsMsg{
+					result:           result,
+					currentIteration: 1,
+					totalIterations:  1,
+					endpoint:         epKey,
+					profile:          "BASELINE",
+				}) {
+					return
+				}
+				r.Broadcast(Event{Type: EventResult, Data: result})
+
+				r.progress.completedEndpoints.Add(1)
+				r.Broadcast(Event{Type: EventProgress, Data: r.GetStats()})
+			})
+		}
+		wg.Wait()
 	}
-
-	wg.Wait()
 }
 
 // RunnerContext implementation for bola.Detector

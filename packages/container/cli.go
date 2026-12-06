@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -33,10 +34,62 @@ import (
 )
 
 func runCLI(args []string) {
-	if err := runCLIErr(args); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	err := runCLIErr(args)
+	if err == nil {
+		return
 	}
+	code := cliExitCode(err)
+	if code == 2 && logger.IsColorEnabled() {
+		fmt.Fprintf(os.Stderr, "\n\033[1;31m%v\033[0m\n", err)
+	} else {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	os.Exit(code)
+}
+
+// severityThresholdError reports that findings met the --fail-on-severity
+// threshold. runCLI maps it to exit code 2, which takes precedence over any
+// other error joined with it.
+type severityThresholdError struct{ threshold string }
+
+func (e *severityThresholdError) Error() string {
+	return fmt.Sprintf("[CI/CD] Findings at or above '%s' severity detected. Exiting with code 2.", e.threshold)
+}
+
+// cliExitCode returns 2 when err carries a severityThresholdError, else 1.
+func cliExitCode(err error) int {
+	var sev *severityThresholdError
+	if errors.As(err, &sev) {
+		return 2
+	}
+	return 1
+}
+
+// deniedExportsError lists the report exports skipped for lack of the
+// report_exports license feature. The scan itself completed.
+type deniedExportsError struct{ names []string }
+
+func (e *deniedExportsError) quotedNames() string {
+	quoted := make([]string, len(e.names))
+	for i, n := range e.names {
+		quoted[i] = "'" + n + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
+
+func (e *deniedExportsError) Error() string {
+	if len(e.names) == 1 {
+		return fmt.Sprintf("report export %s requires a paid plan (feature: %s)", e.quotedNames(), license.FeatureReportExports)
+	}
+	return fmt.Sprintf("report exports %s require a paid plan (feature: %s)", e.quotedNames(), license.FeatureReportExports)
+}
+
+// newDeniedExportsError returns nil when no export was refused.
+func newDeniedExportsError(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	return &deniedExportsError{names: names}
 }
 
 // stringList is a flag that may be given more than once; every value is kept.
@@ -62,15 +115,22 @@ func runCLIErr(args []string) error {
 	logLevelFlag := flags.String("log-level", "", "Log level: debug, info, warn, error")
 	quietFlag := flags.Bool("quiet", false, "Silence all progress output (only show errors)")
 	qFlag := flags.Bool("q", false, "Silence all progress output (alias of -quiet)")
+	noColorFlag := flags.Bool("no-color", false, "Disable ANSI colored log output (also respects NO_COLOR env var)")
 	progressOnChangeFlag := flags.Bool("progress-on-change", false, "Only print progress when the active endpoint changes")
 	disableTelemetry := flags.Bool("disable-telemetry", false, "Disable reporting anonymous global scan count telemetry")
 	mcpListTools := flags.Bool("mcp-list-tools", false, "List the target MCP server's tools and exit without fuzzing")
 	mcpFuzzMethods := flags.Bool("mcp-fuzz-methods", false, "Fuzz MCP server method/tool name dispatching for reflection, traversal and prototype pollution vulnerabilities")
 	wafPatchVendor := flags.String("waf-patch", "", "Generate WAF virtual patch rules for vendor (e.g. cloudflare, aws, all)")
 	wafPatchOutput := flags.String("waf-patch-output", "", "Path to save generated WAF virtual patch rules")
+	noAutoChain := flags.Bool("no-auto-chain", false, "Disable automatic request chaining DAG and live ID pooling (overrides settings.enable_auto_chaining)")
+	enableEICAR := flags.Bool("enable-eicar", false, "Enable EICAR antivirus test probe during file upload fuzzing (triggers AV/EDR alerts on targets)")
+	oobF := registerOOBFlags(flags)
 
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if *noColorFlag {
+		logger.SetNoColor(true)
 	}
 
 	if err := safenet.TrustProxies(trustedProxies); err != nil {
@@ -83,7 +143,9 @@ func runCLIErr(args []string) error {
 	}
 
 	allowPrivateExplicit := false
+	setFlags := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
 		if f.Name == "allow-private-ips" {
 			allowPrivateExplicit = true
 		}
@@ -161,9 +223,23 @@ func runCLIErr(args []string) error {
 		cliCfg.Settings.EnableMCPMethodFuzzing = &b
 	}
 
+	if *noAutoChain {
+		f := false
+		cliCfg.Settings.EnableAutoChaining = &f
+	}
+
+	if *enableEICAR {
+		cliCfg.Settings.EnableEICARProbe = true
+	}
+
 	runCfg, err := config.BuildRunnerConfig(&cliCfg)
 	if err != nil {
 		log.Fatalf("Failed to build runner config: %v", err)
+	}
+
+	oobListener, err := oobF.prepare(runCfg, setFlags)
+	if err != nil {
+		return err
 	}
 
 	if *mcpListTools {
@@ -174,6 +250,12 @@ func runCLIErr(args []string) error {
 	client := &http.Client{Timeout: time.Duration(runCfg.Settings.TimeoutMs) * time.Millisecond}
 	r := runner.New(runCfg, client, gate)
 	defer r.Close()
+	if oobListener != nil {
+		if err := oobListener.start(r, runCfg.RunID); err != nil {
+			return err
+		}
+		defer oobListener.close()
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -237,34 +319,20 @@ func runCLIErr(args []string) error {
 	// result of a long scan until it ends grew without bound.
 	collector := cls.NewCollector()
 	resultsCh := r.Subscribe()
-	resultsDone := make(chan struct{})
-
-	go func() {
-		defer close(resultsDone)
-		var lastEndpoint string
-		var lastProfile string
-		for evt := range resultsCh {
-			if evt.Type == runner.EventResult {
-				if res, ok := evt.Data.(*swagger.FuzzResult); ok {
-					collector.Add(res)
-				}
-			} else if evt.Type == runner.EventProgress {
-				if stats, ok := evt.Data.(swagger.RunStats); ok {
-					if *progressOnChangeFlag {
-						currEp := stats.Progress.CurrentEndpoint
-						currProf := stats.Progress.CurrentProfile
-						if (currEp != "" && currEp != lastEndpoint) || (currProf != "" && currProf != lastProfile) {
-							lastEndpoint = currEp
-							lastProfile = currProf
-							printProgressClean(stats)
-						}
-					} else {
-						printProgress(stats)
-					}
-				}
+	var lastEndpoint, lastProfile string
+	resultsDone, runEnded := consumeRunEvents(resultsCh, collector.Add, func(stats swagger.RunStats) {
+		if *progressOnChangeFlag {
+			currEp := stats.Progress.CurrentEndpoint
+			currProf := stats.Progress.CurrentProfile
+			if (currEp != "" && currEp != lastEndpoint) || (currProf != "" && currProf != lastProfile) {
+				lastEndpoint = currEp
+				lastProfile = currProf
+				printProgressClean(stats)
 			}
+		} else {
+			printProgress(stats)
 		}
-	}()
+	})
 
 	var oldState *term.State
 	isRaw := false
@@ -336,6 +404,7 @@ func runCLIErr(args []string) error {
 	}
 
 	restoreTerm()
+	waitForRunEnd(runEnded, runEndDrainTimeout)
 	r.Unsubscribe(resultsCh)
 	<-resultsDone
 
@@ -348,17 +417,19 @@ func runCLIErr(args []string) error {
 
 	printSummary(findings, &stats)
 
-	requireExport := func(name string) error {
+	// A paid export requested without the report_exports feature is skipped,
+	// not returned early: the free --json report must still be written and
+	// --fail-on-severity still evaluated. The refusal fails the run at the end.
+	var deniedExports []string
+	allowExport := func(name string) bool {
 		if gate.Has(license.FeatureReportExports) {
-			return nil
+			return true
 		}
-		return fmt.Errorf("report export '%s' requires a paid plan (feature: %s)", name, license.FeatureReportExports)
+		deniedExports = append(deniedExports, name)
+		return false
 	}
 
-	if *sarifOut != "" {
-		if err := requireExport("sarif"); err != nil {
-			return err
-		}
+	if *sarifOut != "" && allowExport("sarif") {
 		report := output.ToSARIF(findings, "0.1.0", runCfg.BaseURL)
 		if err := config.WriteJSON(*sarifOut, report); err != nil {
 			log.Printf("Failed to save SARIF: %v", err)
@@ -374,10 +445,7 @@ func runCLIErr(args []string) error {
 			logger.Info("Saved JSON to %s", *jsonOut)
 		}
 	}
-	if *htmlOut != "" {
-		if err := requireExport("html"); err != nil {
-			return err
-		}
+	if *htmlOut != "" && allowExport("html") {
 		html := output.ToHTML(findings, &stats)
 		cleanHTML := filepath.Clean(*htmlOut)
 		if err := os.WriteFile(cleanHTML, []byte(html), 0600); err != nil { // #nosec G306,G703 -- report file output
@@ -386,10 +454,7 @@ func runCLIErr(args []string) error {
 			logger.Info("Saved HTML to %s", *htmlOut)
 		}
 	}
-	if *junitOut != "" {
-		if err := requireExport("junit"); err != nil {
-			return err
-		}
+	if *junitOut != "" && allowExport("junit") {
 		junitData := output.ToJUnit(findings, &stats)
 		cleanJUnit := filepath.Clean(*junitOut)
 		if err := os.WriteFile(cleanJUnit, junitData, 0600); err != nil { // #nosec G306,G703 -- report file output
@@ -398,10 +463,7 @@ func runCLIErr(args []string) error {
 			logger.Info("Saved JUnit XML to %s", *junitOut)
 		}
 	}
-	if *markdownOut != "" {
-		if err := requireExport("markdown"); err != nil {
-			return err
-		}
+	if *markdownOut != "" && allowExport("markdown") {
 		mdData := output.ToMarkdown(findings, &stats, Version)
 		cleanMD := filepath.Clean(*markdownOut)
 		if err := os.WriteFile(cleanMD, mdData, 0600); err != nil { // #nosec G306,G703 -- report file output
@@ -410,10 +472,7 @@ func runCLIErr(args []string) error {
 			logger.Info("Saved Markdown to %s", *markdownOut)
 		}
 	}
-	if *wafPatchVendor != "" {
-		if err := requireExport("waf-patch"); err != nil {
-			return err
-		}
+	if *wafPatchVendor != "" && allowExport("waf-patch") {
 		items := classifier.ToAuditResultItems(findings)
 		if len(items) == 0 {
 			logger.Info("no WAF-patchable findings in this scan")
@@ -464,9 +523,54 @@ func runCLIErr(args []string) error {
 		}
 	}
 
+	exportErr := newDeniedExportsError(deniedExports)
 	if classifier.FindingsExceedThreshold(findings, *failOnSeverity) {
-		fmt.Fprintf(os.Stderr, "\n\033[1;31m[CI/CD] Findings at or above '%s' severity detected. Exiting with code 2.\033[0m\n", *failOnSeverity)
-		os.Exit(2)
+		return errors.Join(exportErr, &severityThresholdError{threshold: *failOnSeverity})
 	}
-	return nil
+	return exportErr
+}
+
+// consumeRunEvents passes each result and progress event of events to onResult and onProgress,
+// on one goroutine. done is closed when events is, and ended when the run's end event (complete
+// or error) has been seen: every result the run queued before it has been passed on by then.
+func consumeRunEvents(events <-chan runner.Event, onResult func(*swagger.FuzzResult), onProgress func(swagger.RunStats)) (done, ended <-chan struct{}) {
+	doneCh, endedCh := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		seenEnd := false
+		for evt := range events {
+			switch evt.Type {
+			case runner.EventResult:
+				if res, ok := evt.Data.(*swagger.FuzzResult); ok {
+					onResult(res)
+				}
+			case runner.EventProgress:
+				if stats, ok := evt.Data.(swagger.RunStats); ok {
+					onProgress(stats)
+				}
+			case runner.EventComplete, runner.EventError:
+				if !seenEnd {
+					seenEnd = true
+					close(endedCh)
+				}
+			}
+		}
+	}()
+	return doneCh, endedCh
+}
+
+// runEndDrainTimeout bounds how long the CLI waits for the run's end event once Start returns.
+const runEndDrainTimeout = 30 * time.Second
+
+// waitForRunEnd waits until the results consumer has seen the run's end event. Start returns
+// once that event is queued, not delivered: results queued before it (late OOB callbacks found
+// during --oob-wait among them) would be lost, and missing from the reports and from
+// --fail-on-severity, if the CLI unsubscribed at once. The end event is queued after every
+// result, so seeing it means they all arrived.
+func waitForRunEnd(ended <-chan struct{}, timeout time.Duration) {
+	select {
+	case <-ended:
+	case <-time.After(timeout):
+		logger.Warn("The run's last events did not arrive within %s; the reports may miss its last results", timeout)
+	}
 }

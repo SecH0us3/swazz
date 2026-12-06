@@ -6,6 +6,9 @@
 package generator
 
 import (
+	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -471,6 +474,78 @@ func TestStringGen_RandomizeAndRegisterSSTI(t *testing.T) {
 		out := g.randomizeAndRegisterSSTI(input)
 		assert.Equal(t, input, out)
 	})
+
+	t.Run("high-entropy operand bounds and 32-bit int safety", func(t *testing.T) {
+		seenAdd, seenMul := false, false
+		for range 150 {
+			out := g.randomizeAndRegisterSSTI("<%= 7*7 %>")
+			ctx, found := g.SSTIStore.Get(out)
+			require.True(t, found)
+
+			if strings.Contains(ctx.RawExpr, "+") {
+				seenAdd = true
+				parts := strings.Split(ctx.RawExpr, "+")
+				require.Len(t, parts, 2)
+				a, err := strconv.Atoi(parts[0])
+				require.NoError(t, err)
+				b, err := strconv.Atoi(parts[1])
+				require.NoError(t, err)
+				assert.NotEqual(t, a, b)
+				assert.GreaterOrEqual(t, a, sstiAddMin)
+				assert.LessOrEqual(t, a, sstiAddMax)
+				assert.GreaterOrEqual(t, b, sstiAddMin)
+				assert.LessOrEqual(t, b, sstiAddMax)
+				assert.Equal(t, strconv.Itoa(a+b), ctx.Expected)
+				assert.Len(t, ctx.Expected, 7)
+			} else if strings.Contains(ctx.RawExpr, "*") {
+				seenMul = true
+				parts := strings.Split(ctx.RawExpr, "*")
+				require.Len(t, parts, 2)
+				a, err := strconv.Atoi(parts[0])
+				require.NoError(t, err)
+				b, err := strconv.Atoi(parts[1])
+				require.NoError(t, err)
+				assert.NotEqual(t, a, b)
+				assert.GreaterOrEqual(t, a, sstiMulMin)
+				assert.LessOrEqual(t, a, sstiMulMax)
+				assert.GreaterOrEqual(t, b, sstiMulMin)
+				assert.LessOrEqual(t, b, sstiMulMax)
+				prod := a * b
+				assert.LessOrEqual(t, prod, math.MaxInt32)
+				assert.Equal(t, strconv.Itoa(prod), ctx.Expected)
+				assert.GreaterOrEqual(t, len(ctx.Expected), 7)
+				assert.LessOrEqual(t, len(ctx.Expected), 8)
+			}
+		}
+		assert.True(t, seenAdd, "expected addition branch to be exercised")
+		assert.True(t, seenMul, "expected multiplication branch to be exercised")
+
+		for range 50 {
+			out := g.randomizeAndRegisterSSTI("{{7+'7'}}")
+			ctx, found := g.SSTIStore.Get(out)
+			require.True(t, found)
+			parts := strings.Split(ctx.RawExpr, "+'")
+			require.Len(t, parts, 2)
+			a, err := strconv.Atoi(parts[0])
+			require.NoError(t, err)
+			b, err := strconv.Atoi(strings.TrimSuffix(parts[1], "'"))
+			require.NoError(t, err)
+			assert.NotEqual(t, a, b)
+			assert.GreaterOrEqual(t, a, sstiConcatMin)
+			assert.LessOrEqual(t, a, sstiConcatMax)
+			assert.GreaterOrEqual(t, b, sstiConcatMin)
+			assert.LessOrEqual(t, b, sstiConcatMax)
+			assert.Equal(t, fmt.Sprintf("%d%d", a, b), ctx.Expected)
+			assert.Len(t, ctx.Expected, 8)
+		}
+
+		// Exercise randDistinctPair's retry loop on a minimal 2-element range (~50% retry per call).
+		for range 20 {
+			a, b := randDistinctPair(1, 2)
+			assert.NotEqual(t, a, b)
+			assert.True(t, (a == 1 && b == 2) || (a == 2 && b == 1))
+		}
+	})
 }
 
 // With semantic mutation the SSTI expression is registered under the wrapped string that is
@@ -534,4 +609,172 @@ func (g *Generator) randomizeAndRegisterSSTI(s string) string {
 		g.registerSentSSTI(newS, ctx)
 	}
 	return newS
+}
+
+func TestStringGen_FileUploadProfiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("random profile returns valid PNG for image fields and valid text otherwise", func(t *testing.T) {
+		g := New(nil, swagger.ProfileRandom, swagger.Settings{})
+		imgVal := g.Generate("avatar_image", &swagger.SchemaProperty{Type: "string", Format: "binary"})
+		imgFile, ok := imgVal.(swagger.UploadFile)
+		require.True(t, ok)
+		assert.Equal(t, "valid_png", imgFile.ProbeKind)
+
+		docVal := g.Generate("document", &swagger.SchemaProperty{Type: "file"})
+		docFile, ok := docVal.(swagger.UploadFile)
+		require.True(t, ok)
+		assert.Equal(t, "valid_pdf", docFile.ProbeKind)
+	})
+
+	t.Run("malicious profile cycles non-destructive upload probes (EICAR opt-in)", func(t *testing.T) {
+		g := New(nil, swagger.ProfileMalicious, swagger.Settings{
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileMalicious: {payloads.CatMaliciousFileUpload},
+			},
+		})
+		expectedDefault := payloads.MaliciousUploadCount(false)
+		seen := make(map[string]bool)
+		for range expectedDefault {
+			v := g.Generate("file", &swagger.SchemaProperty{Type: "string", Format: "binary"})
+			uf, ok := v.(swagger.UploadFile)
+			require.True(t, ok)
+			assert.NotEqual(t, "eicar_av_probe", uf.ProbeKind)
+			seen[uf.Filename] = true
+		}
+		assert.Len(t, seen, expectedDefault)
+
+		gEicar := New(nil, swagger.ProfileMalicious, swagger.Settings{
+			EnableEICARProbe: true,
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileMalicious: {payloads.CatMaliciousFileUpload},
+			},
+		})
+		seenEicar := make(map[string]bool)
+		for range payloads.MaliciousUploadCount(true) {
+			v := gEicar.Generate("file", &swagger.SchemaProperty{Type: "string", Format: "binary"})
+			uf, ok := v.(swagger.UploadFile)
+			require.True(t, ok)
+			seenEicar[uf.ProbeKind] = true
+		}
+		assert.True(t, seenEicar["eicar_av_probe"])
+	})
+
+	t.Run("boundary profile emits boundary file upload probes", func(t *testing.T) {
+		g := New(nil, swagger.ProfileBoundary, swagger.Settings{
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileBoundary: {payloads.CatBoundaryFileUpload},
+			},
+		})
+		seen := make(map[string]bool)
+		for range 3 {
+			v := g.Generate("file", &swagger.SchemaProperty{Type: "string", Format: "binary"})
+			uf, ok := v.(swagger.UploadFile)
+			require.True(t, ok)
+			seen[uf.ProbeKind] = true
+		}
+		assert.True(t, seen["empty_file"])
+		assert.True(t, seen["long_filename"])
+		assert.True(t, seen["oversized_uncompressed"])
+	})
+
+	t.Run("disabled file upload categories fall back to valid canary", func(t *testing.T) {
+		gm := New(nil, swagger.ProfileMalicious, swagger.Settings{
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileMalicious: {payloads.CatMaliciousSQLi},
+			},
+		})
+		uf := gm.Generate("avatar", &swagger.SchemaProperty{Type: "string", Format: "binary"}).(swagger.UploadFile)
+		assert.Equal(t, "valid_png", uf.ProbeKind)
+
+		gb := New(nil, swagger.ProfileBoundary, swagger.Settings{
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileBoundary: {payloads.CatBoundaryStrings},
+			},
+		})
+		ufB := gb.Generate("doc", &swagger.SchemaProperty{Type: "file"}).(swagger.UploadFile)
+		assert.Equal(t, "valid_pdf", ufB.ProbeKind)
+
+		ufGeneric := gb.Generate("attachment", &swagger.SchemaProperty{Type: "file"}).(swagger.UploadFile)
+		assert.Equal(t, "valid_text", ufGeneric.ProbeKind)
+	})
+
+	t.Run("Generate respects AcceptedMediaTypes and SetPreferredUploadCategories", func(t *testing.T) {
+		gr := New(nil, swagger.ProfileRandom, swagger.Settings{})
+		ufZip := gr.Generate("file", &swagger.SchemaProperty{
+			Type:               "string",
+			Format:             "binary",
+			AcceptedMediaTypes: []string{"application/zip"},
+		}).(swagger.UploadFile)
+		assert.Equal(t, "valid_zip", ufZip.ProbeKind)
+
+		gm := New(nil, swagger.ProfileMalicious, swagger.Settings{
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileMalicious: {payloads.CatMaliciousFileUpload},
+			},
+		})
+		gm.SetPreferredUploadCategories([]payloads.FileCategory{payloads.FileCatArchive})
+		first := gm.Generate("file", &swagger.SchemaProperty{Type: "string", Format: "binary"}).(swagger.UploadFile)
+		assert.Equal(t, "application/zip", first.ContentType)
+	})
+
+	t.Run("Generate emits OOB SVG probe with registered token when OOB is configured", func(t *testing.T) {
+		store := oob.NewStore()
+		gm := New(nil, swagger.ProfileMalicious, swagger.Settings{
+			OOBServerURL: "https://oob.example.com",
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileMalicious: {payloads.CatMaliciousFileUpload, payloads.CatOOBInteraction},
+			},
+		})
+		gm.Endpoint = "POST /avatar"
+		gm.OOBStore = store
+
+		v := gm.Generate("avatar", &swagger.SchemaProperty{Type: "string", Format: "binary"})
+		uf, ok := v.(swagger.UploadFile)
+		require.True(t, ok)
+		assert.Equal(t, "svg_oob_probe", uf.ProbeKind)
+		assert.Contains(t, string(uf.Data), "https://oob.example.com/")
+		tokens := gm.TakeOOBTokens()
+		require.Len(t, tokens, 1)
+		assert.Equal(t, 1, store.Size())
+	})
+
+	t.Run("GenerateArrayItem handles binary/file and caps boundary array file size", func(t *testing.T) {
+		g := New(nil, swagger.ProfileBoundary, swagger.Settings{
+			MaxPayloadSizeBytes: 2 * 1024 * 1024,
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileBoundary: {payloads.CatBoundaryFileUpload},
+			},
+		})
+		for range 3 {
+			v := g.GenerateArrayItem("files", &swagger.SchemaProperty{Type: "string", Format: "binary"})
+			uf, ok := v.(swagger.UploadFile)
+			require.True(t, ok)
+			assert.LessOrEqual(t, uf.Size, 1024)
+		}
+	})
+
+	t.Run("MinIterationsNeeded and BodyIterations include upload-only categories", func(t *testing.T) {
+		malSettings := swagger.Settings{
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileMalicious: {payloads.CatMaliciousFileUpload},
+			},
+		}
+		assert.Equal(t, payloads.MaliciousUploadCount(false), MinIterationsNeeded(swagger.ProfileMalicious, malSettings))
+		assert.Equal(t, payloads.MaliciousUploadCount(false), New(nil, swagger.ProfileMalicious, malSettings).BodyIterations())
+		malEicarSettings := swagger.Settings{
+			EnableEICARProbe: true,
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileMalicious: {payloads.CatMaliciousFileUpload},
+			},
+		}
+		assert.Equal(t, len(payloads.MaliciousFileUploads), MinIterationsNeeded(swagger.ProfileMalicious, malEicarSettings))
+
+		bndSettings := swagger.Settings{
+			PayloadCategories: map[swagger.FuzzingProfile][]string{
+				swagger.ProfileBoundary: {payloads.CatBoundaryFileUpload},
+			},
+		}
+		assert.Equal(t, 3, MinIterationsNeeded(swagger.ProfileBoundary, bndSettings))
+	})
 }

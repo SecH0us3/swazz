@@ -235,6 +235,7 @@ func (r *Runner) executeMCPRequest(
 			Settings:       r.config.Settings,
 		})
 		result.AnalyzerFindings = r.analyzer.Analyze(input)
+		r.recordWeakTokens(result, input.TokenRedactions())
 		analyzer.ReleaseInput(input)
 	}
 

@@ -21,6 +21,9 @@ export type RunStreamEvent =
     | { kind: 'complete'; stats: RunStats }
     | { kind: 'error'; message: string }
     | { kind: 'log'; level: 'info' | 'warning' | 'error'; message: string }
+    // The coordinator's greeting on every connection: gap if it could not replay everything since
+    // the dashboard's cursor (see streamCursor.ts).
+    | { kind: 'stream'; gap: boolean }
     | { kind: 'ignored' };
 
 function text(value: unknown): string {
@@ -52,6 +55,8 @@ export function interpretRunMessage(msg: unknown): RunStreamEvent {
     switch (m.type) {
         case 'queued':
             return { kind: 'queued' };
+        case 'stream':
+            return { kind: 'stream', gap: m.gap === true };
         case 'result':
             return { kind: 'result', data: m.data };
         case 'progress':

@@ -26,7 +26,16 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 	// Collect unique rules and, for Task 64, track which profiles each rule fires on.
 	rulesMap := make(map[string]map[string]any)
 	ruleProfiles := make(map[string]map[string]bool) // ruleID → set of profile strings
+	ruleCWEs := make(map[string]map[string]bool)     // ruleID → CWE IDs its findings carry
 	for _, f := range findings {
+		for _, cwe := range f.CWEIDs {
+			if n, ok := strings.CutPrefix(cwe, "CWE-"); ok && n != "" {
+				if ruleCWEs[f.RuleID] == nil {
+					ruleCWEs[f.RuleID] = make(map[string]bool)
+				}
+				ruleCWEs[f.RuleID][n] = true
+			}
+		}
 		if _, ok := rulesMap[f.RuleID]; !ok {
 			r := map[string]any{
 				"id":                   f.RuleID,
@@ -61,6 +70,14 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 			tags = append(tags, p)
 		}
 		sort.Strings(tags)
+		// One rule can stand for several weaknesses (swazz/weak-token: CWE-613 lifetime, CWE-331
+		// entropy): every CWE its findings carry is tagged, the way Code Scanning reads them.
+		cweTags := make([]string, 0, len(ruleCWEs[id]))
+		for n := range ruleCWEs[id] {
+			cweTags = append(cweTags, "external/cwe/cwe-"+n)
+		}
+		sort.Strings(cweTags)
+		tags = append(tags, cweTags...)
 
 		props, ok := r["properties"].(map[string]any)
 		if !ok {
@@ -79,8 +96,12 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 
 	results := make([]map[string]any, 0, len(findings))
 	for _, f := range findings {
+		// An OOB callback has no response: its status 0 is no timeout.
 		statusStr := "TIMEOUT"
-		if f.Status != 0 {
+		switch {
+		case f.IsOOBCallback():
+			statusStr = "OOB callback"
+		case f.Status != 0:
 			statusStr = strconv.Itoa(f.Status)
 		}
 
@@ -140,6 +161,17 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 		if f.Error != "" {
 			props["error"] = f.Error
 		}
+		// The finding's own taxonomy: a rule's CWE (rules[].properties.cwe) is its usual one, and
+		// a finding can differ (an OOB callback for a command payload is CWE-78, not CWE-918).
+		if len(f.CWEIDs) > 0 {
+			props["cwe"] = f.CWEIDs
+		}
+		if len(f.OWASPCategory) > 0 {
+			props["owaspCategory"] = f.OWASPCategory
+		}
+		if len(f.OWASPAPICategory) > 0 {
+			props["owaspApiCategory"] = f.OWASPAPICategory
+		}
 
 		msg := fmt.Sprintf("%s on %s %s with %s profile", statusStr, f.Method, f.Endpoint, f.Profile)
 		if f.Error != "" {
@@ -179,14 +211,23 @@ func ToSARIF(findings []*classifier.Finding, toolVersion string, baseURL string)
 		}
 
 		var markdownLines []string
+		// f.Error is attacker-influenced (a target's error text, a callback's User-Agent): it is
+		// escaped, so it cannot turn into a link or markup in a SARIF viewer.
 		markdownLines = append(markdownLines, fmt.Sprintf("### Finding: %s", f.RuleID))
 		markdownLines = append(markdownLines, "")
-		markdownLines = append(markdownLines, fmt.Sprintf("- **Endpoint:** `%s %s`", f.Method, f.Endpoint))
-		markdownLines = append(markdownLines, fmt.Sprintf("- **Profile:** `%s`", f.Profile))
+		markdownLines = append(markdownLines, fmt.Sprintf("- **Endpoint:** %s", mdCode(f.Method+" "+f.Endpoint)))
+		markdownLines = append(markdownLines, fmt.Sprintf("- **Profile:** %s", mdCode(string(f.Profile))))
 		markdownLines = append(markdownLines, fmt.Sprintf("- **Status:** %s", statusStr))
 		markdownLines = append(markdownLines, fmt.Sprintf("- **Duration:** %dms", f.Duration))
+		if len(f.CWEIDs) > 0 {
+			markdownLines = append(markdownLines, fmt.Sprintf("- **CWE:** %s", mdText(strings.Join(f.CWEIDs, ", "))))
+		}
 		if f.Error != "" {
-			markdownLines = append(markdownLines, fmt.Sprintf("- **Error:** %s", f.Error))
+			label := "Error"
+			if f.IsOOBCallback() {
+				label = "Evidence"
+			}
+			markdownLines = append(markdownLines, fmt.Sprintf("- **%s:** %s", label, mdText(f.Error)))
 		}
 		markdownLines = append(markdownLines, "")
 
@@ -261,6 +302,10 @@ func cweForRule(ruleID string) string {
 		return "639"
 	case "swazz/unauthorized-access":
 		return "306"
+	case "swazz/weak-token":
+		return "613"
+	case "swazz/deprecated-api-leak":
+		return "1059"
 	case "swazz/sensitive-data-leak", "swazz/response-size-anomaly":
 		return "200"
 	case "swazz/no-rate-limit":
@@ -281,6 +326,8 @@ func cweForRule(ruleID string) string {
 		return "200"
 	case "swazz/crlf-injection", "swazz/header-injection":
 		return "113"
+	case "swazz/open-redirect":
+		return "601"
 	case "swazz/reflected-xss":
 		return "79"
 	case "swazz/rce-leak":
@@ -308,6 +355,12 @@ func descriptionForRule(ruleID string) string {
 	}
 	if ruleID == "swazz/network-error" {
 		return "Network error during fuzzing"
+	}
+	if ruleID == "swazz/weak-token" {
+		return "Weak session token: JWT without exp, over-long JWT lifetime, or guessable opaque token"
+	}
+	if ruleID == "swazz/deprecated-api-leak" {
+		return "Operation marked deprecated in the OpenAPI spec is still served"
 	}
 	matches := statusCodeRegex.FindStringSubmatch(ruleID)
 	if len(matches) == 2 {

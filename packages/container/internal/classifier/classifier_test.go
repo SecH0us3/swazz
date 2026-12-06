@@ -143,6 +143,7 @@ func TestClassifier_AnalyzerFindings_CRLFSource(t *testing.T) {
 	}{
 		{"CRLF injection uses response_headers source", "swazz/crlf-injection", "response_headers"},
 		{"Header injection uses response_headers source", "swazz/header-injection", "response_headers"},
+		{"Open redirect uses response_headers source", "swazz/open-redirect", "response_headers"},
 		{"XSS uses response_body source", "swazz/reflected-xss", "response_body"},
 		{"SQLi uses response_body source", "swazz/sql-error-leak", "response_body"},
 	}

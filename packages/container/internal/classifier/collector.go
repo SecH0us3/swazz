@@ -40,8 +40,10 @@ func (col *Collector) Findings() []*Finding { return col.findings }
 // has its findings is skipped before any work, so a scan that repeats one defect stays cheap.
 func (col *Collector) Add(r *swagger.FuzzResult) {
 	c := col.c
-	// 1. Standard status-code finding
-	if !col.full(RuleIDForResult(r), r.Method, r.Endpoint) {
+	// 1. Standard status-code finding. A callback result (an OOB interaction) has no response,
+	// so its status 0 is not a network error.
+	callback := r.IsOOBCallback()
+	if !callback && !col.full(RuleIDForResult(r), r.Method, r.Endpoint) {
 		if sf := c.Classify(r); sf != nil && !IsIgnored(sf, c.ignoreRules) {
 			col.keep(sf)
 		}
@@ -54,12 +56,17 @@ func (col *Collector) Add(r *swagger.FuzzResult) {
 		}
 		source := "response_body"
 		switch {
-		case strings.HasPrefix(af.RuleID, "swazz/crlf-") || strings.HasPrefix(af.RuleID, "swazz/header-") || af.RuleID == "swazz/crlf-injection":
+		case callback && af.RuleID == swagger.OOBInteractionRuleID:
+			source = SourceOOBCallback
+		case strings.HasPrefix(af.RuleID, "swazz/crlf-") || strings.HasPrefix(af.RuleID, "swazz/header-") || af.RuleID == "swazz/crlf-injection" ||
+			af.RuleID == "swazz/open-redirect": // the Location header
 			source = "response_headers"
 		case af.RuleID == "swazz/no-rate-limit" || af.RuleID == "swazz/rate-limit-active":
 			source = "rate_limiting"
 		case af.RuleID == "swazz/bola-idor" || af.RuleID == "swazz/unauthorized-access":
 			source = "access_control"
+		case af.RuleID == "swazz/weak-token" && weakTokenInHeaders(af.Evidence):
+			source = "response_headers"
 		}
 		afOWASP, afOWASPAPI, afCWE := ResolveTaxonomy(&af, r.Method, r.Endpoint)
 		f := &Finding{
@@ -101,4 +108,10 @@ func (col *Collector) keep(f *Finding) {
 	}
 	col.findings = append(col.findings, f)
 	col.defectCounts[defectKey{f.RuleID, f.Method, f.Endpoint}]++
+}
+
+// weakTokenInHeaders reports whether a swazz/weak-token finding's token came in a response
+// header or Set-Cookie (its evidence starts with the location) rather than the body.
+func weakTokenInHeaders(evidence string) bool {
+	return strings.HasPrefix(evidence, "Location: Set-Cookie ") || strings.HasPrefix(evidence, "Location: response header ")
 }

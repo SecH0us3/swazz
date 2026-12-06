@@ -83,12 +83,16 @@ func (r *Runner) initRun(parentCtx context.Context) (context.Context, error) {
 	r.latestStats.Store(&empty)
 	r.sizeBaselines = &sync.Map{}
 	r.timeBaselines = &sync.Map{}
+	r.requiredParams = newRequiredParamTracker()
 	r.detector.Store(bola.NewDetector(r)) // a new run starts with no harvested IDs
 
 	r.oobStore.Clear()
+	r.resetOOB()
 	r.sstiStore.Clear()
 	r.userLogRepeats.reset()
 	r.workerPanicked.Store(false)
+	r.uploadFollowUpSeen.Clear()
+	r.uploadFollowUpCount.Store(0)
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	r.lifecycle.cancel = cancel
@@ -115,7 +119,11 @@ func (r *Runner) initRun(parentCtx context.Context) (context.Context, error) {
 			r.logWarn("[MCP] ⚠️ %s. The MCP part of the scan is skipped (%d MCP endpoint(s)); everything else is scanned as usual. %s", reason, skipped, mcpFixHint)
 		}
 	}
+	r.initAutoChain()
 	r.logScanTargets()
+	r.analyzer.ResetRun()
+	r.weakTokens.reset()
+	r.indexDeprecatedOps()
 
 	stats := newStatsPipe()
 	r.stats.Store(stats)
@@ -250,6 +258,8 @@ func (r *Runner) finalise(panicked bool) {
 	final.Progress.CurrentProfile = ""
 	r.latestStats.Store(&final)
 	r.logSuppressedSummary()
+	// Held DNS interactions are findings: they go out before the run's end event.
+	r.flushHeldOOB()
 	if panicked {
 		r.Broadcast(Event{Type: EventError, Data: RunPanicMessage})
 	} else {

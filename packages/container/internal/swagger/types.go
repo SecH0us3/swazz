@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // WAFDetection describes the outcome of a domain-level WAF fingerprint.
@@ -50,12 +51,23 @@ const (
 
 // SchemaProperty mirrors a JSON Schema property definition.
 type SchemaProperty struct {
-	Type       string                     `json:"type,omitempty"`
-	Format     string                     `json:"format,omitempty"`
-	Enum       []any                      `json:"enum,omitempty"`
-	Properties map[string]*SchemaProperty `json:"properties,omitempty"`
-	Items      *SchemaProperty            `json:"items,omitempty"`
-	Required   []string                   `json:"required,omitempty"`
+	Type               string                     `json:"type,omitempty"`
+	Format             string                     `json:"format,omitempty"`
+	Enum               []any                      `json:"enum,omitempty"`
+	AcceptedMediaTypes []string                   `json:"acceptedMediaTypes,omitempty"`
+	Properties         map[string]*SchemaProperty `json:"properties,omitempty"`
+	Items              *SchemaProperty            `json:"items,omitempty"`
+	Required           []string                   `json:"required,omitempty"`
+}
+
+// UploadFile represents a synthesized file part for multipart/form-data fuzzing.
+// Data is excluded from JSON serialization so scan logs and UI previews stay compact.
+type UploadFile struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+	ProbeKind   string `json:"probeKind"`
+	Size        int    `json:"size"`
+	Data        []byte `json:"-"`
 }
 
 // UnmarshalJSON accepts both spellings of JSON Schema's "type": a single string
@@ -141,11 +153,25 @@ func (s *SchemaProperty) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ResponseLink captures an OpenAPI 3.x response link definition.
+type ResponseLink struct {
+	Name         string            `json:"name,omitempty"`
+	OperationID  string            `json:"operationId,omitempty"`
+	OperationRef string            `json:"operationRef,omitempty"`
+	Parameters   map[string]string `json:"parameters,omitempty"`
+}
+
 // EndpointConfig describes a single API endpoint extracted from the spec.
 type EndpointConfig struct {
-	Path             string                     `json:"path"`
-	Method           string                     `json:"method"`
+	Path        string `json:"path"`
+	Method      string `json:"method"`
+	OperationID string `json:"operationId,omitempty"`
+	// Deprecated is the operation's OpenAPI `deprecated: true` flag. The deprecated-api-leak
+	// analyzer reports a deprecated operation the server still answers with a 2xx.
+	Deprecated       bool                       `json:"deprecated,omitempty"`
 	Schema           SchemaProperty             `json:"schema"`
+	ResponseSchema   *SchemaProperty            `json:"responseSchema,omitempty"`
+	Links            []ResponseLink             `json:"links,omitempty"`
 	PathParams       map[string]*SchemaProperty `json:"pathParams,omitempty"`
 	QueryParams      map[string]*SchemaProperty `json:"queryParams,omitempty"`
 	HeaderParams     map[string]*SchemaProperty `json:"headerParams,omitempty"`
@@ -315,6 +341,56 @@ type Settings struct {
 	MaxTriagePerScan              int                         `json:"max_triage_per_scan,omitempty"`
 	EnableDifferentialAnalysis    *bool                       `json:"enable_differential_analysis,omitempty"`
 	EnableSecurityHeadersAnalysis *bool                       `json:"enable_security_headers_analysis,omitempty"`
+	EnableAutoChaining            *bool                       `json:"enable_auto_chaining,omitempty"`
+	EnableEICARProbe              bool                        `json:"enable_eicar_probe,omitempty"`
+	EnableUploadFollowUp          *bool                       `json:"enable_upload_follow_up,omitempty"`
+	// WeakTokenMaxLifetimeHours is the longest lifetime (exp - iat) the weak-token analyzer
+	// accepts for a JWT access token before reporting it. 0 (unset) means the default, 24 hours;
+	// a negative value turns the lifetime check off. Refresh tokens are never held to it.
+	WeakTokenMaxLifetimeHours int `json:"weak_token_max_lifetime_hours,omitempty"`
+}
+
+// DefaultWeakTokenMaxLifetimeHours is the access-token lifetime the weak-token analyzer accepts
+// when WeakTokenMaxLifetimeHours is unset: a day. Access tokens are meant to be short-lived (OAuth
+// 2.0 Security BCP, RFC 9700 §2.2.2; common IdP defaults are 5 minutes to 1 hour), so a JWT that
+// stays valid for longer than a working day is reported, while 1-12 hour tokens are not.
+const DefaultWeakTokenMaxLifetimeHours = 24
+
+// maxWeakTokenLifetimeHours caps WeakTokenMaxLifetimeHours at a century.
+const maxWeakTokenLifetimeHours = 100 * 365 * 24
+
+// WeakTokenMaxLifetime returns the longest JWT access-token lifetime the weak-token analyzer
+// accepts, and false when the lifetime check is turned off (a negative setting).
+func (s Settings) WeakTokenMaxLifetime() (time.Duration, bool) {
+	switch {
+	case s.WeakTokenMaxLifetimeHours < 0:
+		return 0, false
+	case s.WeakTokenMaxLifetimeHours == 0:
+		return DefaultWeakTokenMaxLifetimeHours * time.Hour, true
+	case s.WeakTokenMaxLifetimeHours > maxWeakTokenLifetimeHours:
+		// time.Duration overflows past ~292 years; a century is "never" for a token.
+		return maxWeakTokenLifetimeHours * time.Hour, true
+	default:
+		return time.Duration(s.WeakTokenMaxLifetimeHours) * time.Hour, true
+	}
+}
+
+// UploadFollowUpEnabled returns true if second-order same-origin GET verification for
+// uploaded probes is enabled. Defaults to true when nil to match the frontend default.
+func (s Settings) UploadFollowUpEnabled() bool {
+	if s.EnableUploadFollowUp == nil {
+		return true
+	}
+	return *s.EnableUploadFollowUp
+}
+
+// AutoChainingEnabled returns true if automatic producer->consumer DAG chaining is enabled.
+// Defaults to true when nil to match the frontend default.
+func (s Settings) AutoChainingEnabled() bool {
+	if s.EnableAutoChaining == nil {
+		return true
+	}
+	return *s.EnableAutoChaining
 }
 
 // SecurityHeadersAnalysisEnabled returns true if security headers and CSP analysis is enabled.
@@ -448,6 +524,8 @@ type AnalysisFinding struct {
 	Level            string   `json:"level"` // "error", "warning", "note"
 	Message          string   `json:"message"`
 	Evidence         string   `json:"evidence,omitempty"`
+	FollowUpURL      string   `json:"followUpUrl,omitempty"`
+	FollowUpStatus   int      `json:"followUpStatus,omitempty"`
 	OWASPCategory    []string `json:"owaspCategory,omitempty"`
 	OWASPAPICategory []string `json:"owaspApiCategory,omitempty"`
 	CWEIDs           []string `json:"cweIds,omitempty"`
@@ -493,6 +571,46 @@ type FuzzResult struct {
 	// NotSent marks a request the scan stopped before sending (it was held): not a result, so it
 	// is never counted, streamed, kept or reported.
 	NotSent bool `json:"-"`
+	// Unmasked is the request and response as sent and received, set only when the runner masked
+	// a weak session token in them (runner token_redaction.go). The post-scan phases that replay
+	// a request read it; it is never streamed or reported.
+	Unmasked *UnmaskedExchange `json:"-"`
+}
+
+// ReceivedBody is the response body as received: Unmasked's when weak tokens were masked in the
+// result, for the phases that compare responses (BOLA, differential), never for a report.
+func (r *FuzzResult) ReceivedBody() any {
+	if r.Unmasked != nil {
+		return r.Unmasked.ResponseBody
+	}
+	return r.ResponseBody
+}
+
+// UnmaskedExchange holds a FuzzResult's fields as they were before weak tokens were masked.
+type UnmaskedExchange struct {
+	Payload        any
+	ResolvedPath   string
+	RequestURI     string
+	RequestHeaders map[string]string
+	ResponseBody   any
+}
+
+// OOBInteractionRuleID is the rule of a confirmed Out-of-Band callback (runner.reportOOB).
+const OOBInteractionRuleID = "swazz/oob-interaction"
+
+// IsOOBCallback reports whether r stands for a confirmed OOB callback rather than for a response:
+// it has no status, no error and the OOB finding. Its status 0 is then no network error, and its
+// taxonomy is its finding's.
+func (r *FuzzResult) IsOOBCallback() bool {
+	if r == nil || r.Status != 0 || r.Error != "" {
+		return false
+	}
+	for _, f := range r.AnalyzerFindings {
+		if f.RuleID == OOBInteractionRuleID {
+			return true
+		}
+	}
+	return false
 }
 
 // FuzzResultSSE is the lightweight version sent over SSE to the browser.

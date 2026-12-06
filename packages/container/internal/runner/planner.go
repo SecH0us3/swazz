@@ -39,13 +39,11 @@ func calcEffectiveIterations(
 	if hasFields(endpoint) {
 		return n
 	}
-	// No fields: most profiles only need 1 iteration; malicious needs the
-	// minimum (at least 1) to cover its header-fuzzing iterations.
+	// No fields: most profiles only need 1 iteration. MALICIOUS needs only its security-header
+	// iterations (all of them are, isSecurityHeaderIteration): its body payloads have nowhere to
+	// go, and planning them sent the same empty request once per payload.
 	if profile == swagger.ProfileMalicious {
-		if minNeeded < 1 {
-			return 1
-		}
-		return minNeeded
+		return max(1, generator.MinSecurityHeaderIterations(profile, settings))
 	}
 	return 1
 }
@@ -65,7 +63,7 @@ func endpointRequests(profile swagger.FuzzingProfile, settings swagger.Settings,
 // sent during the run and stores it for progress reporting.
 func (r *Runner) calculateTotalPlanned(profiles []swagger.FuzzingProfile) {
 	settings := r.config.Settings
-	endpoints := r.config.Endpoints
+	endpoints := r.activeEndpoints()
 	var total int64
 
 	// 1. Baseline: 1 request per endpoint.
@@ -90,11 +88,18 @@ func (r *Runner) calculateTotalPlanned(profiles []swagger.FuzzingProfile) {
 		total += int64(len(endpoints) * burst)
 	}
 
+	// 4. Open-redirect phase probes.
+	openRedirectProbes := len(r.openRedirectProbes())
+	total += int64(openRedirectProbes)
+
 	r.progress.totalPlanned.Store(total)
 
 	totalEP := len(endpoints) + len(profiles)*len(endpoints)
 	if settings.RateLimitCheck {
 		totalEP += len(endpoints)
+	}
+	if openRedirectProbes > 0 {
+		totalEP++
 	}
 	r.progress.totalEndpoints.Store(int32(totalEP)) // #nosec G115
 }

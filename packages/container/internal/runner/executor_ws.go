@@ -151,6 +151,7 @@ func (r *Runner) executeWebSocketRequest(
 			Settings:        settings,
 		})
 		result.AnalyzerFindings = r.analyzer.Analyze(input)
+		r.recordWeakTokens(result, input.TokenRedactions())
 		analyzer.ReleaseInput(input)
 	}
 

@@ -8,6 +8,7 @@ import type { RunStats, AnalysisFinding } from '../types.js';
 import { useAppStore, type ScanIssue } from '../store/appStore.js';
 import { interpretRunMessage, fetchScanStatus, fetchRunnerWarnings, fetchStreamQuery } from '../services/runStream.js';
 import { hintForRunnerMessage } from '../utils/runnerErrorHints.js';
+import { newStreamCursor, admitMessage, withStreamCursor } from '../services/streamCursor.js';
 
 const VALUE_LIMIT = 80;
 const RESPONSE_VALUE_LIMIT = 400;
@@ -139,6 +140,12 @@ export const RUN_STALL_AFTER_MS = 90_000;
 export const RUN_STATUS_CHECK_MS = 15_000;
 /** Reconnects of the live stream before the dashboard only polls the scan's status. */
 export const RUN_MAX_RECONNECTS = 5;
+/**
+ * An open stream that connected or spoke within this long is trusted to deliver the scan's end
+ * itself: its replay of the results may still be arriving when the API already says the scan
+ * completed, and ending the scan from the API would close it and lose them.
+ */
+export const RUN_STREAM_GRACE_MS = 10_000;
 const RECENT_WARNINGS = 5;
 
 export interface RunHandlers {
@@ -172,6 +179,16 @@ export function warningsIssue(count: number, recent: string[]): ScanIssue | null
     };
 }
 
+/** What the dashboard shows about a scan whose stream could not replay everything since its cursor. */
+export function missedResultsIssue(): ScanIssue {
+    return {
+        level: 'warning',
+        title: 'Some live results may be missing from the dashboard',
+        details: ['The scan completed, but the connection to it was lost for longer than the coordinator keeps results to replay, so some results may not have reached the dashboard. Its findings are stored with the scan.'],
+        hint: null,
+    };
+}
+
 /**
  * Follows a scan's live stream until the scan ends, and makes sure the dashboard learns that it
  * ended however it does: a complete or error event, the stream dropping (it checks the scan's
@@ -188,6 +205,13 @@ export function followRun(runId: string, proxyUrl: string, handlers: RunHandlers
     let lastProgressTime = 0;
     let lastStats: RunStats | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let openedAt = 0;
+    // Where the dashboard is in the stream: every connection resumes from it (streamCursor.ts).
+    const cursor = newStreamCursor();
+    // The connection the coordinator greeted (it replays), and whether a replay had to skip results.
+    let greeted: WebSocket | null = null;
+    let replays = false;
+    let missed = false;
 
     const end = () => {
         finished = true;
@@ -209,6 +233,7 @@ export function followRun(runId: string, proxyUrl: string, handlers: RunHandlers
         if (finished) return;
         end();
         const { count, recent } = useAppStore.getState().runWarnings;
+        if (!issue && missed) issue = missedResultsIssue();
         useAppStore.setState({ stats, scanIssue: issue ?? warningsIssue(count, recent) });
         handlers.onComplete(stats);
         if (!issue) void includeStoredWarnings(count, useAppStore.getState().scanIssue);
@@ -233,6 +258,12 @@ export function followRun(runId: string, proxyUrl: string, handlers: RunHandlers
             return true;
         }
         if (status.state === 'completed') {
+            // A live stream delivers the end itself, after any results still on the way.
+            const now = Date.now();
+            if (ws && ws.readyState === WebSocket.OPEN &&
+                (now - openedAt < RUN_STREAM_GRACE_MS || (greeted === ws && now - lastActivity < RUN_STREAM_GRACE_MS))) {
+                return false;
+            }
             // The scan's own final stats from the API; what the stream showed only if it has none.
             complete(status.stats ?? lastStats ?? (useAppStore.getState().stats as RunStats), {
                 level: 'warning',
@@ -254,6 +285,8 @@ export function followRun(runId: string, proxyUrl: string, handlers: RunHandlers
         }
         lastActivity = Date.now();
         receivedAny = true;
+        // Already taken from an earlier connection or a replay that overlapped the live stream.
+        if (!admitMessage(cursor, parsed)) return;
         // The stream works again: the reconnect budget is for consecutive failures, not a lifetime.
         reconnects = 0;
         if (useAppStore.getState().runStalled) useAppStore.setState({ runStalled: false });
@@ -261,6 +294,11 @@ export function followRun(runId: string, proxyUrl: string, handlers: RunHandlers
         switch (event.kind) {
             case 'queued':
                 useAppStore.setState({ isQueued: true });
+                break;
+            case 'stream':
+                greeted = ws;
+                replays = true;
+                if (event.gap) missed = true;
                 break;
             case 'result':
                 useAppStore.setState({ isQueued: false });
@@ -295,11 +333,12 @@ export function followRun(runId: string, proxyUrl: string, handlers: RunHandlers
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const host = window.location.host;
         const wsUrl = proxyUrl ? proxyUrl.replace(/^http/, 'ws') : `${protocol}//${host}`;
-        const socket = new WebSocket(`${wsUrl}/api/runs/${runId}/events${query}`);
+        const socket = new WebSocket(`${wsUrl}/api/runs/${runId}/events${withStreamCursor(query, cursor)}`);
         ws = socket;
         wsRef.current = socket;
         socket.onmessage = (e) => onMessage(e.data);
         socket.onopen = () => {
+            openedAt = Date.now();
             if (!receivedAny) void settleFromStatus();
         };
         socket.onerror = () => socket.close();
@@ -330,13 +369,17 @@ export function followRun(runId: string, proxyUrl: string, handlers: RunHandlers
     // The stream dropped before the scan ended: it may have ended meanwhile, or keep running.
     const onDrop = async () => {
         if (wsRef.current === ws) wsRef.current = null;
-        if (await settleFromStatus()) return;
+        // A coordinator that replays gives the rest of the stream, the scan's end included, on the
+        // next connection; the status alone would end the scan without the results it missed.
+        if ((!replays || reconnects >= RUN_MAX_RECONNECTS) && await settleFromStatus()) return;
+        if (finished) return;
         if (reconnects >= RUN_MAX_RECONNECTS) {
             useAppStore.setState({ runStalled: true });
             return;
         }
         reconnects++;
         reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
             if (!finished) connect();
         }, 1000 * reconnects);
     };
@@ -349,7 +392,9 @@ export function followRun(runId: string, proxyUrl: string, handlers: RunHandlers
         if (quiet && !isQueued && !isPaused && !useAppStore.getState().runStalled) {
             useAppStore.setState({ runStalled: true });
         }
-        if (quiet || !receivedAny || !ws || ws.readyState === WebSocket.CLOSED) void settleFromStatus();
+        // A reconnect already on its way resumes the stream; the status would end it without the rest.
+        const dropped = (!ws || ws.readyState === WebSocket.CLOSED) && !(replays && reconnectTimer);
+        if (quiet || !receivedAny || dropped) void settleFromStatus();
     }, RUN_STATUS_CHECK_MS);
 
     connect();

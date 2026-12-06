@@ -12,13 +12,14 @@ package payloads
 
 // Boundary category IDs
 const (
-	CatBoundaryStrings  = "boundary_strings"
-	CatBoundaryIntegers = "boundary_integers"
-	CatBoundaryNumbers  = "boundary_numbers"
-	CatBoundaryDates    = "boundary_dates"
-	CatBoundaryBooleans = "boundary_booleans"
-	CatBoundaryArrays   = "boundary_arrays"
-	CatBoundaryUUIDs    = "boundary_uuids"
+	CatBoundaryStrings    = "boundary_strings"
+	CatBoundaryIntegers   = "boundary_integers"
+	CatBoundaryNumbers    = "boundary_numbers"
+	CatBoundaryDates      = "boundary_dates"
+	CatBoundaryBooleans   = "boundary_booleans"
+	CatBoundaryArrays     = "boundary_arrays"
+	CatBoundaryUUIDs      = "boundary_uuids"
+	CatBoundaryFileUpload = "boundary_file_upload"
 )
 
 // Malicious category IDs
@@ -44,6 +45,7 @@ const (
 	CatMaliciousSSRF               = "malicious_ssrf"
 	CatMaliciousMassAssignment     = "malicious_mass_assignment"
 	CatMaliciousGraphQL            = "malicious_graphql"
+	CatMaliciousFileUpload         = "malicious_file_upload"
 )
 
 // Random category IDs (single bucket for all random generators)
@@ -99,6 +101,7 @@ var BoundaryCategories = []Category{
 	{ID: CatBoundaryBooleans, Label: "Booleans", Description: "True/false, nil, string coercions (yes/no, 1/0)", Items: BoundaryBooleans},
 	{ID: CatBoundaryArrays, Label: "Array Sizes", Description: "0, 1, 5, 10, 50, 100 element arrays", Items: toAny(BoundaryArraySizes)},
 	{ID: CatBoundaryUUIDs, Label: "UUIDs", Description: "Nil UUID, max UUID, invalid format, empty string", Items: BoundaryUUIDs},
+	{ID: CatBoundaryFileUpload, Label: "File Upload Boundaries", Description: "Empty file, 255-char filename, uncompressed size-limit probe", Items: toAny(BoundaryFileUploads(1024))},
 }
 
 // MaliciousCategories lists all malicious categories in display order.
@@ -115,7 +118,7 @@ var MaliciousCategories = []Category{
 	{ID: CatCORSMisconfig, Label: "CORS Misconfiguration", Description: "Origin header fuzzing for CORS bypass detection", Items: toAny(CORSOrigins)},
 	{ID: CatIPSpoofing, Label: "IP Spoofing", Description: "X-Forwarded-For, X-Real-IP injection for access control bypass", Items: toAny(IPSpoofing)},
 	{ID: CatJWTManipulation, Label: "JWT Manipulation", Description: "Authorization header fuzzing: alg:none, invalid tokens", Items: toAny(JWTManipulation)},
-	{ID: CatOOBInteraction, Label: "OOB Interaction", Description: "Injects unique URLs to detect blind SSRF, XSS, and command injection", Items: MaliciousOOB},
+	{ID: CatOOBInteraction, Label: "OOB Interaction", Description: "Injects unique URLs to detect blind SSRF, XSS, XXE, and command injection", Items: MaliciousOOB},
 	{ID: CatMaliciousCmdi, Label: "Command Injection", Description: "OS command injection payloads (e.g. ; id, | id, ; whoami, etc.)", Items: MaliciousCmdi},
 	{ID: CatMaliciousSSTI, Label: "Server-Side Template Injection (SSTI)", Description: "Template injection payloads (e.g. {{7*7}}, ${7*7}, etc.)", Items: MaliciousSSTI},
 	{ID: CatMaliciousXXE, Label: "XML External Entity (XXE)", Description: "XML external entity injection payloads for local file read", Items: MaliciousXXE},
@@ -124,6 +127,7 @@ var MaliciousCategories = []Category{
 	{ID: CatMaliciousSSRF, Label: "SSRF & Cloud Metadata", Description: "AWS IMDS, GCP metadata, Azure compute, Kubernetes SA tokens", Items: MaliciousSSRF},
 	{ID: CatMaliciousMassAssignment, Label: "Mass Assignment", Description: "Privilege escalation and attribute tampering (role: admin, is_admin: true)", Items: MaliciousMassAssignment},
 	{ID: CatMaliciousGraphQL, Label: "GraphQL Abuse", Description: "Introspection, field suggestions, and query depth batching DoS", Items: MaliciousGraphQL},
+	{ID: CatMaliciousFileUpload, Label: "File Upload Validation", Description: "Non-destructive MIME/magic-bytes mismatch, truncated headers, traversal & double-extension filenames, SVG upload probes (EICAR probe is opt-in via enable_eicar_probe / --enable-eicar)", Items: toAny(MaliciousFileUploads)},
 }
 
 // RandomCategories lists all random categories.

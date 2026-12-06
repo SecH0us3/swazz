@@ -26,7 +26,7 @@ func TestOWASPCategories(t *testing.T) {
 		{"swazz/no-rate-limit", []string{"A06:2025 Insecure Design"}},
 		{"swazz/rate-limit-active", []string{"A06:2025 Insecure Design"}},
 		{"swazz/response-size-anomaly", []string{"A06:2025 Insecure Design"}},
-		{"swazz/oob-interaction", []string{"A08:2025 Software or Data Integrity Failures"}},
+		{"swazz/oob-interaction", []string{"A01:2025 Broken Access Control"}},
 		{"swazz/cors-misconfig", []string{"A02:2025 Security Misconfiguration"}},
 		{"swazz/csp-missing", []string{"A02:2025 Security Misconfiguration"}},
 		{"swazz/csp-unsafe-directive", []string{"A02:2025 Security Misconfiguration"}},
@@ -110,6 +110,30 @@ func TestResolveTaxonomyFallsBackToRuleTables(t *testing.T) {
 	assert.Equal(t, OWASPAPICategories("swazz/reflected-xss", "GET", "/search", ""), api)
 	assert.Equal(t, CWEIdentifiers("swazz/reflected-xss", "GET", "/search", ""), cwe)
 	assert.NotEmpty(t, web)
+}
+
+func TestEvaluateOWASPAPI_FileUploadRules(t *testing.T) {
+	uploadMatches := EvaluateOWASPAPI(&ClassificationContext{
+		RuleID:   "swazz/unvalidated-file-upload",
+		Method:   "POST",
+		Endpoint: "/upload",
+	})
+	require := assert.New(t)
+	require.Len(uploadMatches, 1)
+	require.Equal("API8:2023 Security Misconfiguration", uploadMatches[0].Category)
+	require.Equal("CWE-434", uploadMatches[0].CWE)
+
+	parserMatches := EvaluateOWASPAPI(&ClassificationContext{
+		RuleID:   "swazz/file-parser-error",
+		Method:   "POST",
+		Endpoint: "/upload",
+	})
+	require.Len(parserMatches, 1)
+	require.Equal("API8:2023 Security Misconfiguration", parserMatches[0].Category)
+	require.Equal("CWE-755", parserMatches[0].CWE)
+
+	require.Equal([]string{"A06:2025 Insecure Design"}, OWASPCategories("swazz/unvalidated-file-upload"))
+	require.Equal([]string{"A10:2025 Mishandling of Exceptional Conditions"}, OWASPCategories("swazz/file-parser-error"))
 }
 
 // TestClassifyAllKeepsAnalyzerTaxonomy covers the real call site: swazz/prototype-pollution

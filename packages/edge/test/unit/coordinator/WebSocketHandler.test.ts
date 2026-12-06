@@ -37,6 +37,12 @@ vi.mock('../../../../common/logging/logger', () => ({
   logWarn: (...args: any[]) => mockLogWarn(...args)
 }));
 
+// What a dashboard socket was sent, without its stream position (seq, epoch; see runStreams.ts).
+const dashboardMessages = (ws: any) => ws.send.mock.calls.map((c: any[]) => {
+  const { seq, epoch, ...m } = JSON.parse(c[0]);
+  return m;
+});
+
 describe('WebSocketHandler', () => {
   let mockState: any;
   let mockEnv: any;
@@ -250,7 +256,7 @@ describe('WebSocketHandler', () => {
       type: 'event',
       payload: msg.payload
     });
-    expect(mockClientWs.send).toHaveBeenCalledWith(JSON.stringify(msg.payload));
+    expect(dashboardMessages(mockClientWs)).toContainEqual(msg.payload);
   });
 
   // A run's handed-over OOB tokens are stored at once (a callback can follow within seconds), the
@@ -323,7 +329,7 @@ describe('WebSocketHandler', () => {
       { body: { scanId: 'run-456', type: 'event', payload: msg.payload } }
     ]);
     expect(mockEnv.FINDINGS_QUEUE.send).not.toHaveBeenCalled();
-    expect(mockClientWs.send).toHaveBeenCalledWith(JSON.stringify(msg.payload));
+    expect(dashboardMessages(mockClientWs)).toContainEqual(msg.payload);
   });
 
   it('should cleanup active jobs on scan error or complete events and trigger queued scan dispatch', async () => {
@@ -825,7 +831,7 @@ describe('WebSocketHandler', () => {
         type: 'event',
         payload: legitMsg.payload
       });
-      expect(mockClientWs.send).toHaveBeenCalledWith(JSON.stringify(legitMsg.payload));
+      expect(dashboardMessages(mockClientWs)).toContainEqual(legitMsg.payload);
     });
   });
 
@@ -857,7 +863,7 @@ describe('WebSocketHandler', () => {
         type: 'event',
         payload: logMsg.payload
       });
-      expect(mockClientWs.send).toHaveBeenCalledWith(JSON.stringify(logMsg.payload));
+      expect(dashboardMessages(mockClientWs)).toContainEqual(logMsg.payload);
       expect(mockLogError).not.toHaveBeenCalled();
     });
 

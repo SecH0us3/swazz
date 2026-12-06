@@ -83,10 +83,11 @@ Each finding rule in the SARIF report contains a MITRE CWE ID under its properti
 * `swazz/sensitive-data-leak`, `swazz/response-size-anomaly` ➡️ **CWE-200** (Exposure of Sensitive Information to an Unauthorized Actor)
 * `swazz/no-rate-limit` ➡️ **CWE-307** (Improper Restriction of Excessive Authentication Attempts)
 * `swazz/rate-limit-active` ➡️ **CWE-770** (Allocation of Resources Without Limits or Throttling)
-* `swazz/oob-interaction` ➡️ **CWE-918** (Server-Side Request Forgery)
+* `swazz/oob-interaction` ➡️ **CWE-918** (Server-Side Request Forgery) — a finding whose payload was a command, a script tag or an external entity carries its own CWE in the result's `properties.cwe` instead (`CWE-78`, `CWE-79`, or `CWE-611` with `CWE-918`), which takes precedence over the rule's
 * `swazz/cors-misconfig` ➡️ **CWE-942** (Permissive Cross-Domain Policy with Untrusted Domains)
 * `swazz/csp-missing`, `swazz/csp-unsafe-directive`, `swazz/network-error` ➡️ **CWE-693** (Protection Mechanism Failure)
 * `swazz/crlf-injection`, `swazz/header-injection` ➡️ **CWE-113** (Improper Control of Generation of Code aka 'HTTP Response Splitting')
+* `swazz/open-redirect` ➡️ **CWE-601** (URL Redirection to Untrusted Site ('Open Redirect'))
 * `swazz/reflected-xss` ➡️ **CWE-79** (Improper Neutralization of Input During Web Page Generation)
 * `swazz/rce-leak` ➡️ **CWE-94** (Improper Control of Generation of Code aka 'Code Injection')
 * `swazz/time-based-sqli`, `swazz/sql-error-leak` ➡️ **CWE-89** (Improper Neutralization of Special Elements used in an SQL Command)
@@ -94,6 +95,8 @@ Each finding rule in the SARIF report contains a MITRE CWE ID under its properti
 * `swazz/stack-trace-leak` ➡️ **CWE-209** (Generation of Error Message Containing Sensitive Information)
 * `swazz/null-pointer-exception` ➡️ **CWE-476** (Null Pointer Dereference)
 * `swazz/timeout` ➡️ **CWE-400** (Uncontrolled Resource Consumption)
+
+> **GitHub Code Scanning reads CWEs differently.** It takes them only from a rule's `properties.tags` (`external/cwe/cwe-<n>`), not from `properties.cwe` and not from a result's properties, and Swazz does not emit those tags. All `swazz/oob-interaction` findings therefore share one rule there, whatever their payload: read the CWE of a blind command injection, XSS or XXE callback from the result's `properties.cwe` (or the `CWE` line of its message) rather than from the rule. DefectDojo and other tools that read `properties.cwe` are not affected.
 
 ### 3. File & Endpoint Paths
 * The target API route (e.g. `/api/v1/users`) is mapped in the SARIF `locations[].physicalLocation.artifactLocation.uri` and is preserved in DefectDojo's **File Path** or **Location** attribute.

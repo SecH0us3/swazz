@@ -124,20 +124,20 @@ describe('SwazzHar module', () => {
             expect(parsed).toBeDefined();
 
             // Assert methods survive
-            expect(parsed['GET:/api/users/{id}']).toBeDefined();
-            expect(parsed['GET:/api/users/{id}'].method).toBe('GET');
-            expect(parsed['POST:/api/products']).toBeDefined();
-            expect(parsed['POST:/api/products'].method).toBe('POST');
-            expect(parsed['PUT:/api/items/{id}']).toBeDefined();
-            expect(parsed['PUT:/api/items/{id}'].method).toBe('PUT');
+            expect(parsed['GET:api.example.com/api/users/{id}']).toBeDefined();
+            expect(parsed['GET:api.example.com/api/users/{id}'].method).toBe('GET');
+            expect(parsed['POST:api.example.com/api/products']).toBeDefined();
+            expect(parsed['POST:api.example.com/api/products'].method).toBe('POST');
+            expect(parsed['PUT:api.example.com/api/items/{id}']).toBeDefined();
+            expect(parsed['PUT:api.example.com/api/items/{id}'].method).toBe('PUT');
 
             // Assert normalized paths survive
-            expect(parsed['GET:/api/users/{id}'].path).toBe('/api/users/{id}');
-            expect(parsed['POST:/api/products'].path).toBe('/api/products');
-            expect(parsed['PUT:/api/items/{id}'].path).toBe('/api/items/{id}');
+            expect(parsed['GET:api.example.com/api/users/{id}'].path).toBe('/api/users/{id}');
+            expect(parsed['POST:api.example.com/api/products'].path).toBe('/api/products');
+            expect(parsed['PUT:api.example.com/api/items/{id}'].path).toBe('/api/items/{id}');
 
             // Assert query variations survive
-            const parsedGet = parsed['GET:/api/users/{id}'];
+            const parsedGet = parsed['GET:api.example.com/api/users/{id}'];
             expect(parsedGet.queryVariations).toHaveLength(2);
             expect(parsedGet.queryVariations).toContain('?sort=asc');
             expect(parsedGet.queryVariations).toContain('?sort=desc&limit=10');
@@ -147,12 +147,12 @@ describe('SwazzHar module', () => {
             expect(parsedGet.queryKeys).toContain('limit');
 
             // Assert body variations survive
-            const parsedPost = parsed['POST:/api/products'];
+            const parsedPost = parsed['POST:api.example.com/api/products'];
             expect(parsedPost.bodyVariations).toHaveLength(2);
             expect(parsedPost.bodyVariations).toContain('{"name":"Widget","price":9.99}');
             expect(parsedPost.bodyVariations).toContain('{"name":"Gadget","price":19.99}');
 
-            const parsedPut = parsed['PUT:/api/items/{id}'];
+            const parsedPut = parsed['PUT:api.example.com/api/items/{id}'];
             expect(parsedPut.queryVariations).toHaveLength(2);
             expect(parsedPut.bodyVariations).toHaveLength(2);
 
@@ -226,8 +226,8 @@ describe('SwazzHar module', () => {
             };
 
             const parsed = SwazzHar.parseHarIntoRequests(foreign);
-            expect(parsed['GET:/api/foreign']).toBeDefined();
-            expect(parsed['GET:/api/foreign'].statuses).toEqual({ '200': 1, '500': 1 });
+            expect(parsed['GET:api.test/api/foreign']).toBeDefined();
+            expect(parsed['GET:api.test/api/foreign'].statuses).toEqual({ '200': 1, '500': 1 });
         });
 
         it('fan-out produces correct number of entries across query x body variations', () => {
@@ -249,6 +249,34 @@ describe('SwazzHar module', () => {
             const har = SwazzHar.buildHarPayload(requests);
             // 2 queries * 3 bodies = 6 entries
             expect(har.log.entries).toHaveLength(6);
+        });
+
+        it('populates HAR 1.2 postData.params alongside postData.text for form-urlencoded requests', () => {
+            const requests = {
+                'POST:/login': {
+                    key: 'POST:/login',
+                    method: 'POST',
+                    path: '/login',
+                    exampleUrl: 'https://lab.example.com/login',
+                    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                    count: 1,
+                    lastCaptured: 1710000000000,
+                    queryKeys: [],
+                    queryVariations: [],
+                    bodyVariations: ['csrf=tok123&username=wiener&password=peter'],
+                    statuses: { '200': 1 }
+                }
+            };
+            const har = SwazzHar.buildHarPayload(requests);
+            expect(har.log.entries).toHaveLength(1);
+            const postData = har.log.entries[0].request.postData;
+            expect(postData.mimeType).toBe('application/x-www-form-urlencoded');
+            expect(postData.text).toBe('csrf=tok123&username=wiener&password=peter');
+            expect(postData.params).toEqual([
+                { name: 'csrf', value: 'tok123' },
+                { name: 'username', value: 'wiener' },
+                { name: 'password', value: 'peter' }
+            ]);
         });
 
         it('skips malformed exampleUrl without throwing', () => {
@@ -423,7 +451,7 @@ describe('request counts survive a round trip', () => {
         const back = SwazzHar.parseHarIntoRequests(SwazzHar.buildHarPayload(src));
         // Two entries are emitted for the two query variations; the endpoint was
         // still hit 100 times.
-        expect(back['GET:/api/a'].count).toBe(100);
+        expect(back['GET:h/api/a'].count).toBe(100);
     });
 
     it('counts entries for a HAR from another tool, which carries no stamp', () => {
@@ -437,6 +465,6 @@ describe('request counts survive a round trip', () => {
                 }))
             }
         };
-        expect(SwazzHar.parseHarIntoRequests(foreign)['GET:/api/b'].count).toBe(3);
+        expect(SwazzHar.parseHarIntoRequests(foreign)['GET:h/api/b'].count).toBe(3);
     });
 });

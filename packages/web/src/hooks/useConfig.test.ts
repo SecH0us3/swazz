@@ -210,7 +210,9 @@ describe('useConfig', () => {
                 base_url: 'https://api.com',
                 settings: {
                     concurrency: 5,
-                    bola_similarity_threshold: 0.9
+                    bola_similarity_threshold: 0.9,
+                    enable_auto_chaining: false,
+                    enable_semantic_mutation: true
                 },
                 security: {
                     allow_private_ips: true
@@ -237,6 +239,10 @@ describe('useConfig', () => {
             expect(() => validateConfig({ settings: { debug: 'true' } })).toThrow('settings.debug must be a boolean');
             expect(() => validateConfig({ settings: { bola_similarity_threshold: '0.85' } })).toThrow('settings.bola_similarity_threshold must be a number');
             expect(() => validateConfig({ settings: { oob_server_url: 123 } })).toThrow('settings.oob_server_url must be a string');
+            expect(() => validateConfig({ settings: { enable_auto_chaining: 'false' } })).toThrow('settings.enable_auto_chaining must be a boolean');
+            expect(() => validateConfig({ settings: { enable_semantic_mutation: 'true' } })).toThrow('settings.enable_semantic_mutation must be a boolean');
+            expect(() => validateConfig({ settings: { enable_eicar_probe: 'true' } })).toThrow('settings.enable_eicar_probe must be a boolean');
+            expect(() => validateConfig({ settings: { enable_upload_follow_up: 'false' } })).toThrow('settings.enable_upload_follow_up must be a boolean');
         });
 
         it('should throw when security properties are incorrect', () => {
@@ -284,6 +290,7 @@ describe('useConfig', () => {
             expect(() => validateConfig({ settings: { profiles: 'not an array' } })).toThrow('settings.profiles must be an array');
             expect(() => validateConfig({ settings: { bola_similarity_threshold: 'invalid' } })).toThrow('settings.bola_similarity_threshold must be a number');
             expect(() => validateConfig({ settings: { time_anomaly_threshold_ms: 'invalid' } })).toThrow('settings.time_anomaly_threshold_ms must be a number');
+            expect(() => validateConfig({ settings: { weak_token_max_lifetime_hours: '24' } })).toThrow('settings.weak_token_max_lifetime_hours must be a number');
             expect(() => validateConfig({ settings: { oob_server_url: 123 } })).toThrow('settings.oob_server_url must be a string');
             expect(() => validateConfig({ settings: { debug: 'true' } })).toThrow('settings.debug must be a boolean');
             expect(() => validateConfig({ settings: { data_retention: 123 } })).toThrow('settings.data_retention must be a string');
@@ -455,6 +462,70 @@ describe('useConfig', () => {
             expect(toastSpy).toHaveBeenCalledWith('Failed to sync config: Configuration exceeds 1.9MB limit', 'error');
 
             toastSpy.mockRestore();
+            vi.useRealTimers();
+        });
+
+        it('reloadFromServer updates base_url and endpoints without triggering a redundant POST', async () => {
+            vi.useFakeTimers();
+            let serverConfig = {
+                ...DEFAULT_CONFIG,
+                base_url: 'https://old-lab.example.com',
+                endpoints: [{ method: 'GET', path: '/old' }],
+            };
+
+            const mockFetch = vi.fn((_url: string, opts?: RequestInit) => {
+                if (!opts || !opts.method || opts.method === 'GET') {
+                    return Promise.resolve({
+                        ok: true,
+                        json: async () => ({ config: serverConfig }),
+                    });
+                }
+                return Promise.resolve({ ok: true, json: async () => ({ status: 'saved' }) });
+            });
+            vi.stubGlobal('fetch', mockFetch);
+
+            localStorage.setItem('swazz_token', 'test-token');
+            useAppStore.setState({
+                activeProject: { id: 'p_live', name: 'Live Proj' } as any,
+                config: DEFAULT_CONFIG,
+            });
+
+            const { result } = renderHook(() => useConfig());
+
+            await act(async () => {
+                await Promise.resolve();
+            });
+            expect(result.current.config.base_url).toBe('https://old-lab.example.com');
+
+            // Simulate extension syncing a new lab URL + POST /login to the server
+            serverConfig = {
+                ...DEFAULT_CONFIG,
+                base_url: 'https://new-lab.example.com',
+                endpoints: [{ method: 'POST', path: '/login' }],
+            };
+
+            let reloadResult: any;
+            await act(async () => {
+                reloadResult = await result.current.reloadFromServer();
+            });
+
+            expect(reloadResult.updated).toBe(true);
+            expect(result.current.config.base_url).toBe('https://new-lab.example.com');
+            expect(result.current.config.endpoints).toEqual([{ method: 'POST', path: '/login' }]);
+
+            // Second reload with identical server state returns updated: false
+            await act(async () => {
+                reloadResult = await result.current.reloadFromServer();
+            });
+            expect(reloadResult.updated).toBe(false);
+
+            // Advance past 1500ms debounce — no POST should have been sent back
+            await act(async () => {
+                vi.advanceTimersByTime(2000);
+            });
+            const postCalls = mockFetch.mock.calls.filter((c) => c[1]?.method === 'POST');
+            expect(postCalls).toHaveLength(0);
+
             vi.useRealTimers();
         });
     });

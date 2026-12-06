@@ -96,7 +96,16 @@ func EvaluateOWASPAPI(ctx *ClassificationContext) []ClassificationMatch {
 	}
 
 	// API2:2023 Broken Authentication
-	if ruleID == "swazz/unauthorized-access" || ruleID == "swazz/weak-token" {
+	if ruleID == "swazz/weak-token" {
+		// The CWE depends on the weakness (CWE-613 lifetime, CWE-331 entropy): the analyzer sets it.
+		matches = append(matches, ClassificationMatch{
+			Category:   "API2:2023 Broken Authentication",
+			Standard:   "OWASP_API_2023",
+			Weight:     0.9,
+			Confidence: "HIGH",
+			Reason:     "The API issues session tokens that never expire, live too long, or are guessable",
+		})
+	} else if ruleID == "swazz/unauthorized-access" {
 		if isSensitiveAuthOrBusinessFlow(path) {
 			matches = append(matches, ClassificationMatch{
 				Category:   "API2:2023 Broken Authentication",
@@ -229,13 +238,13 @@ func EvaluateOWASPAPI(ctx *ClassificationContext) []ClassificationMatch {
 	if ruleID == "swazz/cors-misconfig" || strings.HasPrefix(ruleID, "swazz/csp-") ||
 		strings.HasPrefix(ruleID, "swazz/hsts-") || strings.HasPrefix(ruleID, "swazz/x-frame-") ||
 		strings.HasPrefix(ruleID, "swazz/x-content-type-") || ruleID == "swazz/crlf-injection" ||
-		ruleID == "swazz/header-injection" {
+		ruleID == "swazz/header-injection" || ruleID == "swazz/open-redirect" {
 		matches = append(matches, ClassificationMatch{
 			Category:   "API8:2023 Security Misconfiguration",
 			Standard:   "OWASP_API_2023",
 			Weight:     0.95,
 			Confidence: "HIGH",
-			Reason:     "Insecure security headers, overly permissive CORS, or HTTP header injection",
+			Reason:     "Insecure security headers, overly permissive CORS, HTTP header injection, or an open redirect",
 			CWE:        "CWE-16",
 		})
 	}
@@ -297,6 +306,21 @@ func EvaluateOWASPAPI(ctx *ClassificationContext) []ClassificationMatch {
 			Confidence: "CERTAIN",
 			Reason:     "XML External Entity parsed and processed by backend parser",
 			CWE:        "CWE-611",
+		})
+	} else if ruleID == "swazz/unvalidated-file-upload" || ruleID == "swazz/file-parser-error" {
+		cwe := "CWE-434"
+		reason := "Server accepted unvalidated file upload probe without magic-byte or filename verification"
+		if ruleID == "swazz/file-parser-error" {
+			cwe = "CWE-755"
+			reason = "File parser crashed or leaked internal error on malformed/truncated upload probe"
+		}
+		matches = append(matches, ClassificationMatch{
+			Category:   "API8:2023 Security Misconfiguration",
+			Standard:   "OWASP_API_2023",
+			Weight:     0.9,
+			Confidence: "HIGH",
+			Reason:     reason,
+			CWE:        cwe,
 		})
 	} else if strings.HasPrefix(ruleID, "swazz/mcp-") || strings.HasPrefix(ruleID, "swazz/ws-") ||
 		strings.HasPrefix(ruleID, "swazz/grpc-") {

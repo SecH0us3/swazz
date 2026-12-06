@@ -3,8 +3,22 @@
 // Swazz is licensed under the Business Source License 1.1 (BSL 1.1)
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useId } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { useAppStore } from '../../store/appStore.js';
+import { useElementWidth } from '../../hooks/useElementWidth.js';
+import {
+    type AnalyticsPeriod,
+    type UiSeverity,
+    buildAreaPath,
+    buildSmoothPath,
+    formatBucketLong,
+    formatBucketShort,
+    formatDuration,
+    niceAxisMax,
+    normalizeSeverity,
+    pickTickIndices,
+} from './analyticsChartUtils.js';
 
 interface Props {
     projectId?: string;
@@ -69,6 +83,7 @@ const PRETTY_CATEGORIES: Record<string, string> = {
     'swazz/xxe': 'XXE Injection',
     'swazz/cors': 'CORS Policy',
     'swazz/crlf-injection': 'CRLF Injection',
+    'swazz/open-redirect': 'Open Redirect',
     'swazz/timing-attack': 'Timing Attack',
     'swazz/sensitive-headers': 'Sensitive Headers',
     'swazz/sensitive-query-params': 'Sensitive Query Params',
@@ -111,15 +126,388 @@ const getPrettyCategory = (name: string) => {
     return PRETTY_CATEGORIES[name] || name.replace(/^swazz\//, '');
 };
 
+const PERIODS: readonly AnalyticsPeriod[] = ['24h', '30d', '12w', '12m'];
+
+const PERIOD_LABELS: Record<AnalyticsPeriod, string> = {
+    '24h': 'Last 24 hours',
+    '30d': 'Last 30 days',
+    '12w': 'Last 12 weeks',
+    '12m': 'Last 12 months',
+};
+
+const SEVERITY_LABELS: Record<UiSeverity, string> = {
+    error: 'Error',
+    warning: 'Warning',
+    note: 'Note',
+};
+
+/** Width used until the chart container has been measured. */
+const CHART_FALLBACK_WIDTH = 600;
+/** Half of the tooltip's CSS max-width (200px), used to keep it inside the chart horizontally. */
+const TOOLTIP_HALF_WIDTH = 100;
+/** Below this y (px) the tooltip flips under the point instead of above it. */
+const TOOLTIP_FLIP_Y = 84;
+
+const DONUT_RADIUS = 35;
+
+type IconName = 'scans' | 'findings' | 'clock' | 'runners' | 'folder' | 'chart' | 'shield' | 'plug' | 'alert';
+
+/** Stroke icons in the same 24px Lucide style used across the dashboard. */
+function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+    const common = {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 2,
+        strokeLinecap: 'round' as const,
+        strokeLinejoin: 'round' as const,
+        'aria-hidden': true,
+    };
+    switch (name) {
+        case 'scans':
+            return (
+                <svg {...common}>
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                </svg>
+            );
+        case 'findings':
+        case 'alert':
+            return (
+                <svg {...common}>
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+            );
+        case 'clock':
+            return (
+                <svg {...common}>
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <polyline points="12 6 12 12 16 14"></polyline>
+                </svg>
+            );
+        case 'runners':
+            return (
+                <svg {...common}>
+                    <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                    <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                    <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                    <line x1="6" y1="18" x2="6.01" y2="18"></line>
+                </svg>
+            );
+        case 'folder':
+            return (
+                <svg {...common}>
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+            );
+        case 'chart':
+            return (
+                <svg {...common}>
+                    <line x1="18" y1="20" x2="18" y2="10"></line>
+                    <line x1="12" y1="20" x2="12" y2="4"></line>
+                    <line x1="6" y1="20" x2="6" y2="14"></line>
+                </svg>
+            );
+        case 'shield':
+            return (
+                <svg {...common}>
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                    <polyline points="9 12 11 14 15 10"></polyline>
+                </svg>
+            );
+        case 'plug':
+            return (
+                <svg {...common}>
+                    <path d="M12 22v-5"></path>
+                    <path d="M9 8V2"></path>
+                    <path d="M15 8V2"></path>
+                    <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"></path>
+                </svg>
+            );
+    }
+}
+
+function EmptyState({ icon, title, message, tone = 'muted', page = false }: {
+    icon: IconName;
+    title?: string;
+    message: string;
+    tone?: 'muted' | 'error';
+    page?: boolean;
+}) {
+    return (
+        <div className={`analytics-empty-state${page ? ' analytics-empty-state-page' : ''}${tone === 'error' ? ' analytics-error' : ''}`}>
+            <div className="analytics-empty-icon">
+                <Icon name={icon} size={page ? 24 : 20} />
+            </div>
+            {title && <h3 className="analytics-empty-title">{title}</h3>}
+            <p className="analytics-empty-text">{message}</p>
+        </div>
+    );
+}
+
+function KpiCard({ title, icon, value, children }: {
+    title: string;
+    icon: IconName;
+    value: string;
+    children: ReactNode;
+}) {
+    return (
+        <div className="analytics-card kpi-card">
+            <div className="kpi-header">
+                <span className="kpi-title">{title}</span>
+                <span className="kpi-icon"><Icon name={icon} /></span>
+            </div>
+            <div className="kpi-value">{value}</div>
+            <div className="kpi-subtext">{children}</div>
+        </div>
+    );
+}
+
+function AnalyticsSkeleton() {
+    return (
+        <div className="analytics-dashboard" aria-busy="true">
+            <span className="visually-hidden" role="status">Loading project analytics...</span>
+            <div className="analytics-page-header">
+                <div className="analytics-skeleton analytics-skeleton-title" />
+            </div>
+            <div className="analytics-kpi-grid">
+                {[0, 1, 2, 3].map(i => (
+                    <div key={i} className="analytics-card kpi-card analytics-skeleton-card" aria-hidden="true">
+                        <div className="analytics-skeleton analytics-skeleton-line-sm" />
+                        <div className="analytics-skeleton analytics-skeleton-value" />
+                        <div className="analytics-skeleton analytics-skeleton-line" />
+                    </div>
+                ))}
+            </div>
+            <div className="analytics-chart-row" aria-hidden="true">
+                <div className="analytics-card"><div className="analytics-skeleton analytics-skeleton-chart" /></div>
+                <div className="analytics-card"><div className="analytics-skeleton analytics-skeleton-chart" /></div>
+            </div>
+        </div>
+    );
+}
+
+function ScanTrendChart({ scanHistory, findingsHistory, period }: {
+    scanHistory: ScanHistoryItem[];
+    findingsHistory: FindingHistoryItem[];
+    period: AnalyticsPeriod;
+}) {
+    const [containerRef, width] = useElementWidth<HTMLDivElement>(CHART_FALLBACK_WIDTH);
+    const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+    const gradientId = `analytics-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+    const chart = useMemo(() => {
+        if (scanHistory.length === 0) return null;
+        const height = width < 480 ? 200 : 240;
+        const pad = { top: 12, right: 40, bottom: 28, left: 40 };
+        const plotW = Math.max(1, width - pad.left - pad.right);
+        const plotH = height - pad.top - pad.bottom;
+        const baseline = pad.top + plotH;
+
+        // Total findings per bucket, ignoring severity.
+        const findingsByDate: Record<string, number> = {};
+        for (const item of findingsHistory) {
+            findingsByDate[item.date] = (findingsByDate[item.date] || 0) + item.count;
+        }
+
+        const maxScans = niceAxisMax(Math.max(...scanHistory.map(d => d.count)));
+        const maxFindings = niceAxisMax(Math.max(...scanHistory.map(d => findingsByDate[d.date] || 0)));
+        const n = scanHistory.length;
+
+        const points = scanHistory.map((d, i) => {
+            const x = n > 1 ? pad.left + (i * plotW) / (n - 1) : pad.left + plotW / 2;
+            const findingsCount = findingsByDate[d.date] || 0;
+            return {
+                x,
+                y: baseline - (d.count / maxScans) * plotH,
+                yFindings: baseline - (findingsCount / maxFindings) * plotH,
+                raw: d,
+                findingsCount,
+            };
+        });
+
+        const scanXY = points.map(p => ({ x: p.x, y: p.y }));
+        const findingsXY = points.map(p => ({ x: p.x, y: p.yFindings }));
+
+        return {
+            width,
+            height,
+            pad,
+            baseline,
+            points,
+            colW: n > 1 ? plotW / (n - 1) : plotW,
+            scanPath: buildSmoothPath(scanXY),
+            scanArea: buildAreaPath(scanXY, baseline),
+            findingsPath: buildSmoothPath(findingsXY),
+            findingsArea: buildAreaPath(findingsXY, baseline),
+            yTicks: [0, 1, 2, 3, 4].map(i => ({
+                y: pad.top + (i * plotH) / 4,
+                scans: maxScans - (i * maxScans) / 4,
+                findings: maxFindings - (i * maxFindings) / 4,
+            })),
+            xTicks: pickTickIndices(n, plotW / 80),
+        };
+    }, [scanHistory, findingsHistory, width]);
+
+    const hovered = chart && hoveredIndex !== null ? chart.points[hoveredIndex] : undefined;
+    const showAllDots = !!chart && chart.points.length <= 12;
+
+    let tooltipStyle: CSSProperties | undefined;
+    let tooltipBelow = false;
+    if (chart && hovered) {
+        const top = Math.min(hovered.y, hovered.yFindings);
+        tooltipBelow = top < TOOLTIP_FLIP_Y;
+        const x = chart.width > TOOLTIP_HALF_WIDTH * 2
+            ? Math.min(Math.max(hovered.x, TOOLTIP_HALF_WIDTH), chart.width - TOOLTIP_HALF_WIDTH)
+            : chart.width / 2;
+        const y = tooltipBelow ? Math.max(hovered.y, hovered.yFindings) : top;
+        tooltipStyle = { '--tooltip-x': `${x}px`, '--tooltip-y': `${y}px` } as CSSProperties;
+    }
+
+    return (
+        <div className="trend-chart" ref={containerRef}>
+            {chart ? (
+                <>
+                    <svg
+                        className="svg-chart"
+                        width={chart.width}
+                        height={chart.height}
+                        viewBox={`0 0 ${chart.width} ${chart.height}`}
+                        role="img"
+                        aria-label={`Scans and findings, ${PERIOD_LABELS[period].toLowerCase()}`}
+                        onMouseLeave={() => setHoveredIndex(null)}
+                    >
+                        <defs>
+                            <linearGradient id={`${gradientId}-scans`} x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" className="chart-stop-scans" stopOpacity="0.22" />
+                                <stop offset="100%" className="chart-stop-scans" stopOpacity="0" />
+                            </linearGradient>
+                            <linearGradient id={`${gradientId}-findings`} x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" className="chart-stop-findings" stopOpacity="0.16" />
+                                <stop offset="100%" className="chart-stop-findings" stopOpacity="0" />
+                            </linearGradient>
+                        </defs>
+
+                        {/* Horizontal grid and both y-axes */}
+                        {chart.yTicks.map((t, i) => (
+                            <g key={i}>
+                                <line
+                                    x1={chart.pad.left}
+                                    y1={t.y}
+                                    x2={chart.width - chart.pad.right}
+                                    y2={t.y}
+                                    className={i === chart.yTicks.length - 1 ? 'svg-grid-line svg-grid-baseline' : 'svg-grid-line'}
+                                />
+                                <text x={chart.pad.left - 8} y={t.y + 4} textAnchor="end" className="chart-axis-text">
+                                    {t.scans}
+                                </text>
+                                <text x={chart.width - chart.pad.right + 8} y={t.y + 4} textAnchor="start" className="chart-axis-text-findings">
+                                    {t.findings}
+                                </text>
+                            </g>
+                        ))}
+
+                        {/* X-axis labels */}
+                        {chart.xTicks.map(i => (
+                            <text key={i} x={chart.points[i].x} y={chart.height - 8} textAnchor="middle" className="chart-axis-text">
+                                {formatBucketShort(chart.points[i].raw.date, period)}
+                            </text>
+                        ))}
+
+                        {hovered && (
+                            <line x1={hovered.x} y1={chart.pad.top} x2={hovered.x} y2={chart.baseline} className="chart-crosshair" />
+                        )}
+
+                        {/* Findings first so the scans line stays on top where they overlap */}
+                        <path d={chart.findingsArea} fill={`url(#${gradientId}-findings)`} />
+                        <path d={chart.findingsPath} className="svg-line-path-findings" />
+                        <path d={chart.scanArea} fill={`url(#${gradientId}-scans)`} />
+                        <path d={chart.scanPath} className="svg-line-path" />
+
+                        {chart.points.map((pt, i) => (showAllDots || i === hoveredIndex) && (
+                            <g key={`dots-${i}`} className={i === hoveredIndex ? 'chart-dots active' : 'chart-dots'}>
+                                <circle cx={pt.x} cy={pt.yFindings} r={i === hoveredIndex ? 4.5 : 3} className="chart-dot chart-dot-findings" />
+                                <circle cx={pt.x} cy={pt.y} r={i === hoveredIndex ? 4.5 : 3} className="chart-dot chart-dot-scans" />
+                            </g>
+                        ))}
+
+                        {/* Invisible per-bucket hit columns drive hover (mouse) and tap (touch) */}
+                        {chart.points.map((pt, i) => (
+                            <rect
+                                key={`hit-${i}`}
+                                x={pt.x - chart.colW / 2}
+                                y={chart.pad.top}
+                                width={chart.colW}
+                                height={chart.baseline - chart.pad.top}
+                                className="chart-hit-area"
+                                onMouseEnter={() => setHoveredIndex(i)}
+                                onClick={() => setHoveredIndex(i)}
+                            />
+                        ))}
+                    </svg>
+
+                    {/* Screen-reader / keyboard alternative to the hover-only chart */}
+                    <table className="visually-hidden">
+                        <caption>Scans and findings, {PERIOD_LABELS[period].toLowerCase()}</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Date</th>
+                                <th scope="col">Scans</th>
+                                <th scope="col">Succeeded</th>
+                                <th scope="col">Failed</th>
+                                <th scope="col">Findings</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {chart.points.map((pt, i) => (
+                                <tr key={i}>
+                                    <th scope="row">{formatBucketLong(pt.raw.date, period)}</th>
+                                    <td>{pt.raw.count}</td>
+                                    <td>{pt.raw.completed_count}</td>
+                                    <td>{pt.raw.failed_count}</td>
+                                    <td>{pt.findingsCount}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+
+                    {hovered && (
+                        <div className={`chart-tooltip-group${tooltipBelow ? ' below' : ''}`} style={tooltipStyle} aria-hidden="true">
+                            <div className="chart-tooltip-date">{formatBucketLong(hovered.raw.date, period)}</div>
+                            <div className="chart-tooltip-row">
+                                <span className="chart-legend-swatch scans" aria-hidden="true" />
+                                <span>Scans</span>
+                                <strong className="chart-tooltip-value">{hovered.raw.count}</strong>
+                            </div>
+                            <div className="chart-tooltip-sub">
+                                {hovered.raw.completed_count} succeeded · {hovered.raw.failed_count} failed
+                            </div>
+                            <div className="chart-tooltip-row">
+                                <span className="chart-legend-swatch findings" aria-hidden="true" />
+                                <span>Findings</span>
+                                <strong className="chart-tooltip-value">{hovered.findingsCount}</strong>
+                            </div>
+                        </div>
+                    )}
+                </>
+            ) : (
+                <EmptyState icon="chart" message="No scan history recorded in the selected period." />
+            )}
+        </div>
+    );
+}
+
 export function AnalyticsDashboard({ projectId }: Props) {
     const activeProject = useAppStore(state => state.activeProject);
     const targetProjectId = projectId || activeProject?.id;
 
-    const [period, setPeriod] = useState<'24h' | '30d' | '12w' | '12m'>('30d');
+    const [period, setPeriod] = useState<AnalyticsPeriod>('30d');
     const [data, setData] = useState<AnalyticsData | null>(null);
     const [isLoading, setIsLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
-    const [hoveredScanIndex, setHoveredScanIndex] = useState<number | null>(null);
 
     useEffect(() => {
         if (!targetProjectId) {
@@ -163,23 +551,6 @@ export function AnalyticsDashboard({ projectId }: Props) {
         };
     }, [targetProjectId, period]);
 
-    // Format duration helper
-    const formatDuration = (seconds: number) => {
-        if (!seconds) return '0s';
-        if (seconds < 60) return `${seconds}s`;
-        const mins = Math.floor(seconds / 60);
-        const secs = seconds % 60;
-        return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
-    };
-
-    // Normalize database severity levels to UI severity levels
-    const normalizeSeverity = (severity: string): 'error' | 'warning' | 'note' => {
-        const s = (severity || '').toLowerCase();
-        if (s === 'high' || s === 'critical' || s === 'error') return 'error';
-        if (s === 'medium' || s === 'warning') return 'warning';
-        return 'note';
-    };
-
     // Derived statistics calculations
     const totalFindings = useMemo(() => {
         if (!data?.findingsStats) return 0;
@@ -198,18 +569,16 @@ export function AnalyticsDashboard({ projectId }: Props) {
 
     const topCategories = useMemo(() => {
         if (!data?.findingsStats) return [];
-        const cats: Record<string, { count: number; maxSeverity: 'error' | 'warning' | 'note' }> = {};
+        const cats: Record<string, { count: number; maxSeverity: UiSeverity }> = {};
+        const levelOrder = { error: 3, warning: 2, note: 1 };
         data.findingsStats.forEach(item => {
             const cat = item.category;
             const current = cats[cat] || { count: 0, maxSeverity: 'note' };
             current.count += item.count;
-            
+
             // promote severity if higher
-            const levelOrder = { error: 3, warning: 2, note: 1 };
             const itemSeverity = normalizeSeverity(item.severity);
-            const itemOrder = levelOrder[itemSeverity] || 0;
-            const currentOrder = levelOrder[current.maxSeverity] || 0;
-            if (itemOrder > currentOrder) {
+            if (levelOrder[itemSeverity] > levelOrder[current.maxSeverity]) {
                 current.maxSeverity = itemSeverity;
             }
             cats[cat] = current;
@@ -224,117 +593,22 @@ export function AnalyticsDashboard({ projectId }: Props) {
             .slice(0, 5);
     }, [data]);
 
-    // SVG Line chart paths and grid calculations
-    const lineChartProps = useMemo(() => {
-        if (!data?.scanHistory || data.scanHistory.length === 0) return null;
-        const history = data.scanHistory;
-        const width = 550; // Increased width slightly to accommodate right axis labels without clipping
-        const height = 200;
-        const paddingX = 45; // Adjusted padding to fit axis values on both sides
-        const paddingY = 20;
-
-        const findingsByDate: Record<string, number> = {};
-        if (data.findingsHistory) {
-            for (const item of data.findingsHistory) {
-                // Group by date (ignoring severity) to show total findings count per date
-                findingsByDate[item.date] = (findingsByDate[item.date] || 0) + item.count;
-            }
-        }
-
-        const maxCount = Math.max(...history.map(d => d.count), 5);
-        const maxFindings = Math.max(...history.map(d => findingsByDate[d.date] || 0), 5);
-
-        const points = history.map((d, i) => {
-            const x = history.length > 1 
-                ? paddingX + i * (width - 2 * paddingX) / (history.length - 1)
-                : width / 2;
-            const y = height - paddingY - (d.count / maxCount) * (height - 2 * paddingY);
-            
-            const findingsCount = findingsByDate[d.date] || 0;
-            const yFindings = height - paddingY - (findingsCount / maxFindings) * (height - 2 * paddingY);
-
-            return { x, y, yFindings, raw: d, findingsCount };
-        });
-
-        // Compute curved path for scans count using Cubic Beziers
-        let pathD = '';
-        if (points.length > 0) {
-            pathD = `M ${points[0].x} ${points[0].y}`;
-            for (let i = 0; i < points.length - 1; i++) {
-                const p0 = points[i];
-                const p1 = points[i + 1];
-                const cp1x = p0.x + (p1.x - p0.x) / 3;
-                const cp1y = p0.y;
-                const cp2x = p0.x + 2 * (p1.x - p0.x) / 3;
-                const cp2y = p1.y;
-                pathD += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p1.x} ${p1.y}`;
-            }
-        }
-
-        const areaD = points.length > 0 
-            ? `${pathD} L ${points[points.length - 1].x} ${height - paddingY} L ${points[0].x} ${height - paddingY} Z`
-            : '';
-
-        // Compute curved path for findings count using Cubic Beziers
-        let findingsPathD = '';
-        if (points.length > 0) {
-            findingsPathD = `M ${points[0].x} ${points[0].yFindings}`;
-            for (let i = 0; i < points.length - 1; i++) {
-                const p0 = points[i];
-                const p1 = points[i + 1];
-                const cp1x = p0.x + (p1.x - p0.x) / 3;
-                const cp1y = p0.yFindings;
-                const cp2x = p0.x + 2 * (p1.x - p0.x) / 3;
-                const cp2y = p1.yFindings;
-                findingsPathD += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p1.x} ${p1.yFindings}`;
-            }
-        }
-
-        const findingsAreaD = points.length > 0 
-            ? `${findingsPathD} L ${points[points.length - 1].x} ${height - paddingY} L ${points[0].x} ${height - paddingY} Z`
-            : '';
-
-        return { points, pathD, areaD, findingsPathD, findingsAreaD, width, height, paddingX, paddingY, maxCount, maxFindings };
-    }, [data]);
-
-    // SVG Donut chart segment calculations
+    // SVG donut segment calculations
     const donutSegments = useMemo(() => {
         const total = severityBreakdown.error + severityBreakdown.warning + severityBreakdown.note;
-        const radius = 35;
-        const circumference = 2 * Math.PI * radius; // 219.91
-        
-        if (total === 0) {
-            return [
-                {
-                    key: 'empty',
-                    className: 'donut-segment-empty',
-                    dashArray: `${circumference} 0`,
-                    dashOffset: 0,
-                    percent: 0,
-                    count: 0
-                }
-            ];
-        }
+        const circumference = 2 * Math.PI * DONUT_RADIUS;
+        if (total === 0) return [];
 
-        const order = [
-            { key: 'error', value: severityBreakdown.error, className: 'donut-segment-error' },
-            { key: 'warning', value: severityBreakdown.warning, className: 'donut-segment-warning' },
-            { key: 'note', value: severityBreakdown.note, className: 'donut-segment-note' }
-        ];
-
+        const order: UiSeverity[] = ['error', 'warning', 'note'];
         let accumulatedLength = 0;
         return order
-            .filter(item => item.value > 0)
-            .map(item => {
-                const percent = (item.value / total) * 100;
-                const length = circumference * (percent / 100);
+            .filter(key => severityBreakdown[key] > 0)
+            .map(key => {
+                const length = circumference * (severityBreakdown[key] / total);
                 const segment = {
-                    key: item.key,
-                    className: item.className,
+                    key,
                     dashArray: `${length} ${circumference - length}`,
                     dashOffset: -accumulatedLength,
-                    percent,
-                    count: item.value
                 };
                 accumulatedLength += length;
                 return segment;
@@ -343,138 +617,77 @@ export function AnalyticsDashboard({ projectId }: Props) {
 
     if (!targetProjectId) {
         return (
-            <div className="analytics-empty-state">
-                <div className="analytics-empty-icon">📂</div>
-                <h3>No Active Project</h3>
-                <p>Select or create a project to view its analytics dashboard.</p>
-            </div>
+            <EmptyState
+                page
+                icon="folder"
+                title="No Active Project"
+                message="Select or create a project to view its analytics dashboard."
+            />
         );
     }
 
     if (isLoading) {
-        return (
-            <div className="analytics-loading">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="animate-spin">
-                    <line x1="12" y1="2" x2="12" y2="6"></line>
-                    <line x1="12" y1="18" x2="12" y2="22"></line>
-                    <line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line>
-                    <line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line>
-                    <line x1="2" y1="12" x2="6" y2="12"></line>
-                    <line x1="18" y1="12" x2="22" y2="12"></line>
-                    <line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line>
-                    <line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line>
-                </svg>
-                <span>Loading project analytics...</span>
-            </div>
-        );
+        return <AnalyticsSkeleton />;
     }
 
     if (error || !data) {
         return (
-            <div className="analytics-error">
-                <div className="analytics-empty-icon">⚠️</div>
-                <h3>Failed to Load Analytics</h3>
-                <p>{error || 'An unexpected error occurred.'}</p>
-            </div>
+            <EmptyState
+                page
+                tone="error"
+                icon="alert"
+                title="Failed to Load Analytics"
+                message={error || 'An unexpected error occurred.'}
+            />
         );
     }
 
     const { scanStats, runnerMetrics } = data;
+    const maxCategoryCount = Math.max(...topCategories.map(c => c.count), 1);
 
     return (
         <div className="analytics-dashboard">
-            {/* KPI Cards Grid */}
-            <div className="analytics-kpi-grid">
-                {/* Total Scans Card */}
-                <div className="analytics-card glassmorphic">
-                    <div className="kpi-header">
-                        <span className="kpi-title">Total Scans</span>
-                        <span className="kpi-icon">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <circle cx="12" cy="12" r="10"></circle>
-                                <polyline points="12 6 12 12 16 14"></polyline>
-                            </svg>
-                        </span>
-                    </div>
-                    <div className="kpi-value">{scanStats.total.toLocaleString()}</div>
-                    <div className="kpi-subtext">
-                        <span className="kpi-subtext-highlight">{scanStats.completed.toLocaleString()}</span> completed · <span className="kpi-subtext-highlight">{scanStats.failed.toLocaleString()}</span> failed
-                    </div>
-                </div>
+            <header className="analytics-page-header">
+                <h2 className="analytics-page-title">Analytics</h2>
+                <p className="analytics-page-subtitle">Scan activity, findings and runner health for this project.</p>
+            </header>
 
-                {/* Total Findings Card */}
-                <div className="analytics-card glassmorphic">
-                    <div className="kpi-header">
-                        <span className="kpi-title">Total Findings</span>
-                        <span className="kpi-icon">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                                <line x1="12" y1="9" x2="12" y2="13"></line>
-                                <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                            </svg>
-                        </span>
-                    </div>
-                    <div className="kpi-value">{totalFindings.toLocaleString()}</div>
-                    <div className="kpi-subtext">
-                        <span className="kpi-subtext-highlight">{severityBreakdown.error}</span> errors · <span className="kpi-subtext-highlight">{severityBreakdown.warning}</span> warnings
-                    </div>
-                </div>
+            {/* KPI tiles */}
+            <section className="analytics-kpi-grid" aria-label="Key metrics">
+                <KpiCard title="Total Scans" icon="scans" value={scanStats.total.toLocaleString()}>
+                    <span className="kpi-stat kpi-stat-success">{scanStats.completed.toLocaleString()}</span> completed
+                    <span className="kpi-sep" aria-hidden="true">·</span>
+                    <span className="kpi-stat kpi-stat-error">{scanStats.failed.toLocaleString()}</span> failed
+                </KpiCard>
+                <KpiCard title="Total Findings" icon="findings" value={totalFindings.toLocaleString()}>
+                    <span className="kpi-stat kpi-stat-error">{severityBreakdown.error}</span> errors
+                    <span className="kpi-sep" aria-hidden="true">·</span>
+                    <span className="kpi-stat kpi-stat-warning">{severityBreakdown.warning}</span> warnings
+                </KpiCard>
+                <KpiCard title="Avg Scan Time" icon="clock" value={formatDuration(scanStats.avgDuration)}>
+                    Across all completed runs
+                </KpiCard>
+                <KpiCard title="Runner Utilization" icon="runners" value={`${runnerMetrics.utilization.toFixed(1)}%`}>
+                    <span className="kpi-stat">{runnerMetrics.totalBusy}</span> busy /{' '}
+                    <span className="kpi-stat">{runnerMetrics.totalConnected}</span> connected
+                </KpiCard>
+            </section>
 
-                {/* Average Duration Card */}
-                <div className="analytics-card glassmorphic">
-                    <div className="kpi-header">
-                        <span className="kpi-title">Avg Scan Time</span>
-                        <span className="kpi-icon">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                                <line x1="16" y1="2" x2="16" y2="6"></line>
-                                <line x1="8" y1="2" x2="8" y2="6"></line>
-                                <line x1="3" y1="10" x2="21" y2="10"></line>
-                            </svg>
-                        </span>
-                    </div>
-                    <div className="kpi-value">{formatDuration(scanStats.avgDuration)}</div>
-                    <div className="kpi-subtext">
-                        Across all completed runs
-                    </div>
-                </div>
-
-                {/* Runner Utilization Card */}
-                <div className="analytics-card glassmorphic">
-                    <div className="kpi-header">
-                        <span className="kpi-title">Runner Utilization</span>
-                        <span className="kpi-icon">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
-                                <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
-                                <line x1="6" y1="6" x2="6.01" y2="6"></line>
-                                <line x1="6" y1="18" x2="6.01" y2="18"></line>
-                            </svg>
-                        </span>
-                    </div>
-                    <div className="kpi-value">{runnerMetrics.utilization.toFixed(1)}%</div>
-                    <div className="kpi-subtext">
-                        <span className="kpi-subtext-highlight">{runnerMetrics.totalBusy}</span> busy / <span className="kpi-subtext-highlight">{runnerMetrics.totalConnected}</span> connected
-                    </div>
-                </div>
-            </div>
-
-            {/* Row 1: Scan History (Line Chart) and Severity (Donut Chart) */}
+            {/* Row 1: scan/findings trend and severity split */}
             <div className="analytics-chart-row">
-                {/* Scan History Card */}
-                <div className="analytics-card">
+                <section className="analytics-card chart-card">
                     <div className="chart-card-header">
-                        <h3 className="chart-card-title">
-                            {period === '24h' && 'Scans Frequency (Last 24 Hours)'}
-                            {period === '30d' && 'Scans Frequency (Last 30 Days)'}
-                            {period === '12w' && 'Scans Frequency (Last 12 Weeks)'}
-                            {period === '12m' && 'Scans Frequency (Last 12 Months)'}
-                        </h3>
-                        <div className="period-selector">
-                            {(['24h', '30d', '12w', '12m'] as const).map(p => (
+                        <div className="chart-card-heading">
+                            <h3 className="chart-card-title">Scans &amp; Findings</h3>
+                            <p className="chart-card-subtitle">{PERIOD_LABELS[period]}</p>
+                        </div>
+                        <div className="period-selector" role="group" aria-label="History period">
+                            {PERIODS.map(p => (
                                 <button
                                     key={p}
+                                    type="button"
                                     className={`period-btn ${period === p ? 'active' : ''}`}
+                                    aria-pressed={period === p}
                                     onClick={() => setPeriod(p)}
                                 >
                                     {p}
@@ -482,304 +695,118 @@ export function AnalyticsDashboard({ projectId }: Props) {
                             ))}
                         </div>
                     </div>
-                    <div className="svg-chart-container">
-                        {lineChartProps ? (
-                            <svg className="svg-chart" viewBox={`0 0 ${lineChartProps.width} ${lineChartProps.height}`}>
-                                <defs>
-                                    <linearGradient id="chart-gradient" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="0%" stopColor="var(--accent-light)" stopOpacity="0.4" />
-                                        <stop offset="100%" stopColor="var(--accent-light)" stopOpacity="0.0" />
-                                    </linearGradient>
-                                    <linearGradient id="findings-gradient" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="0%" stopColor="var(--color-error)" stopOpacity="0.4" />
-                                        <stop offset="100%" stopColor="var(--color-error)" stopOpacity="0.0" />
-                                    </linearGradient>
-                                </defs>
-                                {/* Grid lines */}
-                                {[0, 1, 2, 3, 4].map(i => {
-                                    const y = lineChartProps.paddingY + i * (lineChartProps.height - 2 * lineChartProps.paddingY) / 4;
-                                    const val = Math.round(lineChartProps.maxCount - (i * lineChartProps.maxCount / 4));
-                                    const valFindings = Math.round(lineChartProps.maxFindings - (i * lineChartProps.maxFindings / 4));
-                                    return (
-                                        <g key={i}>
-                                            <line 
-                                                x1={lineChartProps.paddingX} 
-                                                y1={y} 
-                                                x2={lineChartProps.width - lineChartProps.paddingX} 
-                                                y2={y} 
-                                                className="svg-grid-line" 
-                                            />
-                                            {/* Left axis: Scans count */}
-                                            <text 
-                                                x={lineChartProps.paddingX - 10} 
-                                                y={y + 4} 
-                                                textAnchor="end" 
-                                                className="chart-axis-text"
-                                            >
-                                                {val}
-                                            </text>
-                                            {/* Right axis: Findings count */}
-                                            <text 
-                                                x={lineChartProps.width - lineChartProps.paddingX + 10} 
-                                                y={y + 4} 
-                                                textAnchor="start" 
-                                                className="chart-axis-text-findings"
-                                            >
-                                                {valFindings}
-                                            </text>
-                                        </g>
-                                    );
-                                })}
+                    <ul className="chart-legend" aria-label="Chart legend">
+                        <li><span className="chart-legend-swatch scans" aria-hidden="true" />Scans <span className="chart-legend-axis">(left axis)</span></li>
+                        <li><span className="chart-legend-swatch findings" aria-hidden="true" />Findings <span className="chart-legend-axis">(right axis)</span></li>
+                    </ul>
+                    <ScanTrendChart
+                        key={`${targetProjectId}-${period}`}
+                        scanHistory={data.scanHistory || []}
+                        findingsHistory={data.findingsHistory || []}
+                        period={period}
+                    />
+                </section>
 
-                                {/* Area & Line paths */}
-                                <path d={lineChartProps.areaD} className="svg-area-path" />
-                                <path d={lineChartProps.pathD} className="svg-line-path" />
-
-                                <path d={lineChartProps.findingsAreaD} className="svg-area-path-findings" />
-                                <path d={lineChartProps.findingsPathD} className="svg-line-path-findings" />
-
-                                {/* Interactive Dots for Scans */}
-                                {lineChartProps.points.map((pt, i) => (
-                                    <circle
-                                        key={`scan-${i}`}
-                                        cx={pt.x}
-                                        cy={pt.y}
-                                        r={hoveredScanIndex === i ? 6 : 4}
-                                        fill="var(--accent-light)"
-                                        className="chart-interactive-dot"
-                                        onMouseEnter={() => setHoveredScanIndex(i)}
-                                        onMouseLeave={() => setHoveredScanIndex(null)}
-                                    />
-                                ))}
-
-                                {/* Interactive Dots for Findings */}
-                                {lineChartProps.points.map((pt, i) => (
-                                    <circle
-                                        key={`find-${i}`}
-                                        cx={pt.x}
-                                        cy={pt.yFindings}
-                                        r={hoveredScanIndex === i ? 6 : 4}
-                                        fill="var(--color-error)"
-                                        className="chart-interactive-dot"
-                                        onMouseEnter={() => setHoveredScanIndex(i)}
-                                        onMouseLeave={() => setHoveredScanIndex(null)}
-                                    />
-                                ))}
-
-                                {/* Interactive Tooltip Overlay */}
-                                {lineChartProps.points.map((pt, i) => {
-                                    const colWidth = (lineChartProps.width - 2 * lineChartProps.paddingX) / Math.max(1, lineChartProps.points.length - 1);
-                                    const colX = pt.x - colWidth / 2;
-                                    return (
-                                        <rect
-                                            key={i}
-                                            x={colX}
-                                            y={lineChartProps.paddingY}
-                                            width={colWidth}
-                                            height={lineChartProps.height - 2 * lineChartProps.paddingY}
-                                            fill="transparent"
-                                            onMouseEnter={() => setHoveredScanIndex(i)}
-                                            onMouseLeave={() => setHoveredScanIndex(null)}
-                                        />
-                                    );
-                                })}
-
-                                {/* Tooltip UI */}
-                                {hoveredScanIndex !== null && lineChartProps.points[hoveredScanIndex] && (() => {
-                                    const pt = lineChartProps.points[hoveredScanIndex];
-                                    const tooltipW = 150;
-                                    const tooltipH = 62; // Increased height to fit extra row
-                                    
-                                    // Keep tooltip inside limits
-                                    let tooltipX = pt.x - tooltipW / 2;
-                                    if (tooltipX < lineChartProps.paddingX) {
-                                        tooltipX = lineChartProps.paddingX;
-                                    } else if (tooltipX + tooltipW > lineChartProps.width - lineChartProps.paddingX) {
-                                        tooltipX = lineChartProps.width - lineChartProps.paddingX - tooltipW;
-                                    }
-                                    
-                                    let tooltipY = pt.y - tooltipH - 10;
-                                    if (tooltipY < lineChartProps.paddingY) {
-                                        tooltipY = pt.y + 10;
-                                    }
-
-                                    const formatTooltipDate = (dateStr: string, periodStr: string) => {
-                                        if (!dateStr) return '';
-                                        if (periodStr === '24h') {
-                                            try {
-                                                const date = new Date(dateStr.replace(' ', 'T'));
-                                                return date.toLocaleTimeString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-                                            } catch {
-                                                return dateStr;
-                                            }
-                                        }
-                                        if (periodStr === '12w') {
-                                            const parts = dateStr.split('-');
-                                            if (parts.length === 2) {
-                                                return `Week ${parts[1]}, ${parts[0]}`;
-                                            }
-                                            return dateStr;
-                                        }
-                                        if (periodStr === '12m') {
-                                            try {
-                                                const [year, month] = dateStr.split('-');
-                                                const date = new Date(parseInt(year), parseInt(month) - 1, 1);
-                                                return date.toLocaleDateString([], { month: 'long', year: 'numeric' });
-                                            } catch {
-                                                return dateStr;
-                                            }
-                                        }
-                                        try {
-                                            const date = new Date(dateStr);
-                                            return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-                                        } catch {
-                                            return dateStr;
-                                        }
-                                    };
-
-                                    return (
-                                        <g transform={`translate(${tooltipX}, ${tooltipY})`} className="chart-tooltip-group">
-                                            <rect width={tooltipW} height={tooltipH} className="chart-tooltip-bg" />
-                                            <text x="10" y="14" className="chart-tooltip-date">{formatTooltipDate(pt.raw.date, period)}</text>
-                                            <text x="10" y="26" className="chart-tooltip-text">Scans: {pt.raw.count} (Success: {pt.raw.completed_count} / Fail: {pt.raw.failed_count})</text>
-                                            <text x="10" y="38" className="chart-tooltip-text-findings">Findings: {pt.findingsCount}</text>
-                                            <text x="10" y="50" className="chart-tooltip-date">Click/Hover points for details</text>
-                                        </g>
-                                    );
-                                })()}
-                            </svg>
-                        ) : (
-                            <div className="analytics-empty-state">
-                                <div className="analytics-empty-icon">📊</div>
-                                <p className="chart-axis-text">No scan history recorded in the selected period.</p>
-                            </div>
-                        )}
+                <section className="analytics-card chart-card">
+                    <div className="chart-card-heading">
+                        <h3 className="chart-card-title">Severity Breakdown</h3>
+                        <p className="chart-card-subtitle">All findings in this project</p>
                     </div>
-                </div>
-
-                {/* Severity Breakdown Card */}
-                <div className="analytics-card">
-                    <h3 className="chart-card-title">Severity Breakdown</h3>
-                    <div className="svg-chart-container">
-                        <svg className="svg-chart" viewBox="0 0 100 100">
-                            {/* Donut rings */}
+                    <div className="donut-layout">
+                        <svg className="svg-donut" viewBox="0 0 100 100" role="img" aria-label={`${totalFindings} findings by severity`}>
+                            <circle cx="50" cy="50" r={DONUT_RADIUS} className="svg-donut-track" />
                             <g transform="rotate(-90 50 50)">
-                                {donutSegments.map((seg) => (
+                                {donutSegments.map(seg => (
                                     <circle
                                         key={seg.key}
                                         cx="50"
                                         cy="50"
-                                        r="35"
-                                        className={`svg-donut-segment ${seg.className}`}
+                                        r={DONUT_RADIUS}
+                                        className={`svg-donut-segment donut-segment-${seg.key}`}
                                         strokeDasharray={seg.dashArray}
                                         strokeDashoffset={seg.dashOffset}
                                     />
                                 ))}
                             </g>
-                            {/* Center labels */}
-                            <text x="50" y="47" textAnchor="middle" className="donut-center-text">
+                            <text x="50" y="50" textAnchor="middle" className="donut-center-text">
                                 {totalFindings.toLocaleString()}
                             </text>
-                            <text x="50" y="60" textAnchor="middle" className="donut-center-label">
+                            <text x="50" y="62" textAnchor="middle" className="donut-center-label">
                                 Findings
                             </text>
                         </svg>
+                        <ul className="severity-legend">
+                            {(['error', 'warning', 'note'] as const).map(key => (
+                                <li key={key} className="severity-legend-row">
+                                    <span className={`severity-legend-swatch ${key}`} aria-hidden="true" />
+                                    <span className="severity-legend-label">{SEVERITY_LABELS[key]}</span>
+                                    <span className="severity-legend-count">{severityBreakdown[key].toLocaleString()}</span>
+                                    <span className="severity-legend-pct">
+                                        {totalFindings > 0 ? `${Math.round((severityBreakdown[key] / totalFindings) * 100)}%` : '—'}
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
                     </div>
-                </div>
+                </section>
             </div>
 
-            {/* Row 2: Top categories (Bar Chart) and Runner list */}
+            {/* Row 2: top categories and runners */}
             <div className="analytics-grid-two-col">
-                {/* Top Categories Card */}
-                <div className="analytics-card">
-                    <h3 className="chart-card-title">Top Vulnerability Categories</h3>
-                    <div className="svg-chart-container">
-                        {topCategories.length > 0 ? (
-                            <svg className="svg-chart" viewBox="0 0 400 220">
-                                {(() => {
-                                    const maxVal = Math.max(...topCategories.map(c => c.count), 1);
-                                    return topCategories.map((cat, i) => {
-                                        const y = 25 + i * 38;
-                                        const barWidth = (cat.count / maxVal) * 200;
-                                        const barClass = `svg-bar-fill svg-bar-fill-${cat.maxSeverity}`;
-                                        return (
-                                            <g key={cat.category}>
-                                                <text 
-                                                    x="10" 
-                                                    y={y + 12} 
-                                                    className="bar-label-text"
-                                                >
-                                                    <title>{cat.category}</title>
-                                                    {getPrettyCategory(cat.category)}
-                                                </text>
-
-                                                {/* Bar background */}
-                                                <rect 
-                                                    x="150" 
-                                                    y={y} 
-                                                    width="200" 
-                                                    height="16" 
-                                                    className="svg-bar-bg" 
-                                                />
-
-                                                {/* Bar fill */}
-                                                <rect 
-                                                    x="150" 
-                                                    y={y} 
-                                                    width={barWidth} 
-                                                    height="16" 
-                                                    className={barClass} 
-                                                />
-
-                                                {/* Value */}
-                                                <text 
-                                                    x={150 + barWidth + 8} 
-                                                    y={y + 12} 
-                                                    className="bar-value-text"
-                                                >
-                                                    {cat.count}
-                                                </text>
-                                            </g>
-                                        );
-                                    });
-                                })()}
-                            </svg>
-                        ) : (
-                            <div className="analytics-empty-state">
-                                <div className="analytics-empty-icon">🎉</div>
-                                <p className="chart-axis-text">No findings detected for this project.</p>
-                            </div>
-                        )}
+                <section className="analytics-card chart-card">
+                    <div className="chart-card-heading">
+                        <h3 className="chart-card-title">Top Vulnerability Categories</h3>
+                        <p className="chart-card-subtitle">Bar color shows the highest severity seen</p>
                     </div>
-                </div>
+                    {topCategories.length > 0 ? (
+                        <ol className="category-bars">
+                            {topCategories.map(cat => (
+                                <li key={cat.category} className="category-bar-row">
+                                    <div className="category-bar-meta">
+                                        <span className="bar-label-text" title={cat.category}>{getPrettyCategory(cat.category)}</span>
+                                        <span className="bar-value-text">{cat.count.toLocaleString()}</span>
+                                    </div>
+                                    <div className="svg-bar-bg">
+                                        <div
+                                            className={`svg-bar-fill svg-bar-fill-${cat.maxSeverity}`}
+                                            style={{ '--bar-width': `${(cat.count / maxCategoryCount) * 100}%` } as CSSProperties}
+                                            title={`Highest severity: ${SEVERITY_LABELS[cat.maxSeverity]}`}
+                                        />
+                                    </div>
+                                </li>
+                            ))}
+                        </ol>
+                    ) : (
+                        <EmptyState icon="shield" message="No findings detected for this project." />
+                    )}
+                </section>
 
-                {/* Runners Status Card */}
-                <div className="analytics-card">
-                    <h3 className="chart-card-title">Active Runner Status</h3>
-                    <div className="runners-list-container">
-                        {runnerMetrics.runners && runnerMetrics.runners.length > 0 ? (
-                            runnerMetrics.runners.map((r, i) => (
-                                <div key={i} className="runner-row">
+                <section className="analytics-card chart-card">
+                    <div className="chart-card-heading">
+                        <h3 className="chart-card-title">Active Runner Status</h3>
+                        <p className="chart-card-subtitle">Runners connected to this workspace right now</p>
+                    </div>
+                    {runnerMetrics.runners && runnerMetrics.runners.length > 0 ? (
+                        <ul className="runners-list-container">
+                            {runnerMetrics.runners.map((r, i) => (
+                                <li key={i} className="runner-row">
                                     <div className="runner-info-left">
-                                        <div className={`runner-status-dot ${r.isBusy ? 'busy' : 'idle'}`} />
-                                        <div className="runner-name-text">{r.name}</div>
+                                        <span className={`runner-status-dot ${r.isBusy ? 'busy' : 'idle'}`} aria-hidden="true" />
+                                        <span className="runner-name-text">{r.name}</span>
                                         <span className={`runner-tag-badge ${r.isShared ? 'shared' : 'private'}`}>
                                             {r.isShared ? 'Shared' : 'Private'}
                                         </span>
                                     </div>
-                                    <div className={`runner-status-text ${r.isBusy ? 'busy' : 'idle'}`}>
+                                    <span className={`runner-status-text ${r.isBusy ? 'busy' : 'idle'}`}>
                                         {r.isBusy ? 'Fuzzing' : 'Idle'}
-                                    </div>
-                                </div>
-                            ))
-                        ) : (
-                            <div className="analytics-empty-state">
-                                <div className="analytics-empty-icon">🔌</div>
-                                <p className="chart-axis-text">No runners currently connected.</p>
-                            </div>
-                        )}
-                    </div>
-                </div>
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <EmptyState icon="plug" message="No runners currently connected." />
+                    )}
+                </section>
             </div>
         </div>
     );

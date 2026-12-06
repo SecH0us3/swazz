@@ -43,7 +43,7 @@ type Orchestrator struct {
 // Confirmed rules that are high-confidence True Positives by design and skipped during triage.
 var confirmedRules = map[string]bool{
 	"swazz/sqli-confirmed":           true,
-	"swazz/ssrf-oob":                 true,
+	"swazz/oob-interaction":          true, // a callback for a token only that request carried
 	"swazz/path-traversal-confirmed": true,
 	"swazz/rce-confirmed":            true,
 }

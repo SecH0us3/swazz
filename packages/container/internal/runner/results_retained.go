@@ -122,7 +122,7 @@ func (r *Runner) retain(result *swagger.FuzzResult, active bool) {
 // result is left as it is.
 func slimResult(res *swagger.FuzzResult) *swagger.FuzzResult {
 	c := *res
-	c.Payload, c.ResponseBody = nil, nil
+	c.Payload, c.ResponseBody, c.Unmasked = nil, nil, nil
 	c.ResponseHeaders, c.RequestHeaders = nil, nil
 	c.RequestURI = cutText(c.RequestURI, maxSlimTextBytes)
 	c.ResolvedPath = cutText(c.ResolvedPath, maxSlimTextBytes)
@@ -146,6 +146,23 @@ func cutText(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// asSent returns results with the request and response each was masked from (Unmasked) put
+// back, as copies: for the post-scan phases that replay a request, never for streaming or a report.
+func asSent(results []*swagger.FuzzResult) []*swagger.FuzzResult {
+	out := make([]*swagger.FuzzResult, len(results))
+	for i, res := range results {
+		out[i] = res
+		if u := res.Unmasked; u != nil {
+			c := *res
+			c.Payload, c.ResolvedPath, c.RequestURI = u.Payload, u.ResolvedPath, u.RequestURI
+			c.RequestHeaders, c.ResponseBody = u.RequestHeaders, u.ResponseBody
+			c.Unmasked = nil
+			out[i] = &c
+		}
+	}
+	return out
 }
 
 // replayCandidates are the retained results that still carry their request and response, for

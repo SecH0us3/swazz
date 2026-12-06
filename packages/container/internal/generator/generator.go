@@ -9,8 +9,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"sync"
-
-	"github.com/google/uuid"
+	"time"
 
 	"swazz-engine/internal/generator/payloads"
 	"swazz-engine/internal/oob"
@@ -27,10 +26,10 @@ type Generator struct {
 	activeCategories map[string]bool
 
 	// Sequential counters: BOUNDARY
-	bStrIdx, bIntIdx, bNumIdx, bDateIdx, bArrIdx, bBoolIdx, bUUIDIdx int
+	bStrIdx, bIntIdx, bNumIdx, bDateIdx, bArrIdx, bBoolIdx, bUUIDIdx, bFileIdx int
 
 	// Sequential counters: MALICIOUS
-	mStrIdx, mNumIdx, mDateIdx, mBoolIdx, mTypeIdx, mUUIDIdx, oobIdx int
+	mStrIdx, mNumIdx, mDateIdx, mBoolIdx, mTypeIdx, mUUIDIdx, mFileIdx, oobIdx int
 
 	// Sequential counter: security header rotation
 	mu             sync.Mutex
@@ -40,6 +39,8 @@ type Generator struct {
 	cachedMaliciousStrings []any
 	// hasActiveMaliciousStrings tracks if any malicious string categories are enabled
 	hasActiveMaliciousStrings bool
+	// preferredUploadCategories prioritizes upload probes matching endpoint expectations.
+	preferredUploadCategories []payloads.FileCategory
 	// bodyIterations is BodyIterations, computed once by New (bodyIterationsSet).
 	bodyIterations    int
 	bodyIterationsSet bool
@@ -47,7 +48,12 @@ type Generator struct {
 	// The boundary strings this generator's payload size cap can carry (BoundaryStringsFitting).
 	boundaryStrings []any
 
+	// oobServerURL is where OOB payloads call back; "" sends none (oobOff).
 	oobServerURL string
+	oobOff       bool
+	// OOBDNSDomain, when set, makes each OOB callback URL's host <token>.<OOBDNSDomain>, so a
+	// lookup of it reaches the run's DNS listener (oob.ListenDNS) even if nothing connects.
+	OOBDNSDomain string
 	Endpoint     string
 	RunID        string
 	// The run's stores for the OOB tokens and SSTI expressions this generator sends. Nil leaves
@@ -83,6 +89,7 @@ func New(dictionaries map[string][]any, profile swagger.FuzzingProfile, settings
 		activeCategories: active,
 		settings:         settings,
 		oobServerURL:     settings.OOBServerURL,
+		oobOff:           !OOBEnabled(settings),
 		mSecHeaderIdxs:   make(map[string]int),
 	}
 	if profile == swagger.ProfileBoundary {
@@ -93,7 +100,18 @@ func New(dictionaries map[string][]any, profile swagger.FuzzingProfile, settings
 	return g
 }
 
+// OOBEnabled reports whether a generator for settings sends OOB payloads: only when they have
+// somewhere to call back to. Without an OOB server they would point at a host nothing listens on
+// (and, as a loopback default once did, at the target's own internal services), and their silence
+// would look like a target that is not vulnerable.
+func OOBEnabled(settings swagger.Settings) bool {
+	return strings.TrimSpace(settings.OOBServerURL) != ""
+}
+
 func (g *Generator) isCategoryEnabled(id string) bool {
+	if id == payloads.CatOOBInteraction && g.oobOff {
+		return false
+	}
 	if g.activeCategories == nil {
 		return true
 	}
@@ -120,6 +138,25 @@ func maxInt(nums ...int) int {
 		}
 	}
 	return m
+}
+
+// plannerGenerator is a generator that only counts iterations, as New would set it up.
+func plannerGenerator(profile swagger.FuzzingProfile, settings swagger.Settings) *Generator {
+	var active map[string]bool
+	if ids, ok := settings.PayloadCategories[profile]; ok && len(ids) > 0 {
+		active = make(map[string]bool, len(ids))
+		for _, id := range ids {
+			active[id] = true
+		}
+	}
+	return &Generator{profile: profile, activeCategories: active, settings: settings, oobOff: !OOBEnabled(settings)}
+}
+
+// MinSecurityHeaderIterations is the number of security-header iterations a MALICIOUS scan of
+// an endpoint needs (Generator.SecurityHeaderIterations), 0 for other profiles. An endpoint with
+// no fields needs only these: its body iterations would all send the same empty request.
+func MinSecurityHeaderIterations(profile swagger.FuzzingProfile, settings swagger.Settings) int {
+	return plannerGenerator(profile, settings).SecurityHeaderIterations()
 }
 
 // MinIterationsNeeded returns the minimum iterations required to cover all active payloads in a profile.
@@ -165,62 +202,19 @@ func MinIterationsNeeded(profile swagger.FuzzingProfile, settings swagger.Settin
 		if is(payloads.CatBoundaryUUIDs) && len(payloads.BoundaryUUIDs) > max {
 			max = len(payloads.BoundaryUUIDs)
 		}
+		if is(payloads.CatBoundaryFileUpload) {
+			if n := len(payloads.BoundaryFileUploads(1024)); n > max {
+				max = n
+			}
+		}
 		return max
 
 	case swagger.ProfileMalicious:
-		bodyCount := 0
-		var maliciousBody []any
-		if is(payloads.CatMaliciousEncoding) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousEncoding...)
-		}
-		if is(payloads.CatMaliciousSQLi) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousSQLi...)
-		}
-		if is(payloads.CatMaliciousXSS) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousXSS...)
-		}
-		if is(payloads.CatMaliciousPathTraversal) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousPathTraversal...)
-		}
-		if is(payloads.CatOOBInteraction) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousOOB...)
-		}
-		if is(payloads.CatMaliciousCmdi) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousCmdi...)
-		}
-		if is(payloads.CatMaliciousSSTI) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousSSTI...)
-		}
-		if is(payloads.CatMaliciousXXE) {
-			maliciousBody = append(maliciousBody, payloads.MaliciousXXE...)
-		}
-		bodyCount = len(maliciousBody)
-		if is(payloads.CatMaliciousNumbers) && len(payloads.MaliciousNumbers) > bodyCount {
-			bodyCount = len(payloads.MaliciousNumbers)
-		}
-		if is(payloads.CatMaliciousDates) && len(payloads.MaliciousDates) > bodyCount {
-			bodyCount = len(payloads.MaliciousDates)
-		}
-		if is(payloads.CatMaliciousBooleans) && len(payloads.MaliciousBooleans) > bodyCount {
-			bodyCount = len(payloads.MaliciousBooleans)
-		}
-		if is(payloads.CatMaliciousTypeConfusion) && len(payloads.MaliciousTypeConfusion) > bodyCount {
-			bodyCount = len(payloads.MaliciousTypeConfusion)
-		}
-
-		secHeaderCount := 0
-		for _, def := range payloads.SecurityHeaderPayloads {
-			if !is(def.Category) {
-				continue
-			}
-			for _, values := range def.Headers {
-				if len(values) > secHeaderCount {
-					secHeaderCount = len(values)
-				}
-			}
-		}
-
-		return bodyCount + secHeaderCount
+		// Counted as the generator counts its iterations, from the same lists: a planner that
+		// counted fewer stopped before the security-header iterations (i >= BodyIterations) and
+		// before the string categories it did not count.
+		g := plannerGenerator(profile, settings)
+		return g.countBodyIterations() + g.SecurityHeaderIterations()
 	default:
 		return 0
 	}
@@ -248,7 +242,15 @@ func (g *Generator) Generate(propertyName string, schema *swagger.SchemaProperty
 	}
 
 	// 3. Profile-based generation
-	return g.generateByProfile(schema.Type, schema.Format, propertyName)
+	return g.generateByProfile(schema.Type, schema.Format, propertyName, schema.AcceptedMediaTypes)
+}
+
+// SetPreferredUploadCategories sets endpoint-level inferred/probed upload categories
+// used when a file property does not declare explicit MIME types.
+func (g *Generator) SetPreferredUploadCategories(cats []payloads.FileCategory) {
+	g.mu.Lock()
+	g.preferredUploadCategories = append([]payloads.FileCategory(nil), cats...)
+	g.mu.Unlock()
 }
 
 // BuildObject recursively builds a full object from JSON Schema.
@@ -286,8 +288,9 @@ func (g *Generator) buildObjectWithDepth(schema *swagger.SchemaProperty, depth i
 			continue
 		}
 
-		// 5% chance to omit REQUIRED fields in MALICIOUS profile
-		if isRequired && g.profile == swagger.ProfileMalicious && rand.Float64() < 0.05 { // #nosec G404 -- non-security randomness for fuzzer
+		isSoleFileUpload := len(schema.Properties) == 1 && (propSchema.Format == "binary" || propSchema.Format == "byte" || propSchema.Type == "file")
+		// 5% chance to omit REQUIRED fields in MALICIOUS profile (except sole file upload fields)
+		if isRequired && !isSoleFileUpload && g.profile == swagger.ProfileMalicious && rand.Float64() < 0.05 { // #nosec G404 -- non-security randomness for fuzzer
 			continue
 		}
 
@@ -325,6 +328,9 @@ func (g *Generator) GenerateArrayItem(propertyName string, schema *swagger.Schem
 	if schema == nil {
 		return nil
 	}
+	if (schema.Type == "string" && strings.ToLower(schema.Format) == "binary") || schema.Type == "file" {
+		return g.generateFileUpload(propertyName, true, schema.AcceptedMediaTypes)
+	}
 	if schema.Type == "string" {
 		formatLower := strings.ToLower(schema.Format)
 		if formatLower == "date-time" {
@@ -355,37 +361,30 @@ func (g *Generator) GenerateSecurityHeaders() map[string]string {
 	}
 
 	headers := make(map[string]string, 16)
+	// Two categories can fuzz one header (X-Forwarded-For: IP spoofing and OOB). The earlier one
+	// sends its values first, and the later one takes the header once the earlier has sent them
+	// all (SecurityHeaderIterations counts both), so neither overwrites the other's. fresh says
+	// whether the header's value in this call is one its category had not sent yet.
+	fresh := make(map[string]bool, 16)
 	for _, def := range payloads.SecurityHeaderPayloads {
 		if !g.isCategoryEnabled(def.Category) {
 			continue
 		}
 		for headerName, values := range def.Headers {
-			if len(values) == 0 {
+			if len(values) == 0 || fresh[headerName] {
 				continue
 			}
-			idx := g.mSecHeaderIdxs[headerName]
+			key := def.Category + "\x00" + headerName
+			idx := g.mSecHeaderIdxs[key]
 			val := values[idx%len(values)]
 
-			if strings.Contains(val, "{{OOB_URL}}") {
-				u := uuid.New().String()
-				url := g.oobURL(u)
-
-				var endpoint string
-				if g.Endpoint != "" {
-					endpoint = g.Endpoint + " (Header: " + headerName + ")"
-				} else {
-					endpoint = "Header: " + headerName
-				}
-				g.registerOOBLocked(u, &oob.OOBContext{
-					SessionID: g.RunID,
-					Endpoint:  endpoint,
-					Payload:   val,
-				})
-				val = strings.ReplaceAll(val, "{{OOB_URL}}", url)
+			if strings.Contains(val, oobPlaceholder) {
+				val = g.expandOOBLocked(val, "header "+headerName)
 			}
 
 			headers[headerName] = val
-			g.mSecHeaderIdxs[headerName] = idx + 1
+			fresh[headerName] = idx < len(values)
+			g.mSecHeaderIdxs[key] = idx + 1
 		}
 	}
 
@@ -393,6 +392,27 @@ func (g *Generator) GenerateSecurityHeaders() map[string]string {
 		return nil
 	}
 	return headers
+}
+
+// oobPlaceholder is where a payload template takes its OOB callback URL.
+const oobPlaceholder = "{{OOB_URL}}"
+
+// expandOOBLocked returns template with its OOB placeholder replaced by a new token's callback
+// URL, registering the token for the request it goes in, sent as param. The caller holds g.mu.
+func (g *Generator) expandOOBLocked(template, param string) string {
+	token := oob.NewToken()
+	endpoint := g.Endpoint
+	if endpoint == "" {
+		endpoint = "Generated by Fuzzer"
+	}
+	g.registerOOBLocked(token, &oob.OOBContext{
+		SessionID: g.RunID,
+		Endpoint:  endpoint,
+		Param:     param,
+		Payload:   template,
+		SentAt:    time.Now(),
+	})
+	return strings.ReplaceAll(template, oobPlaceholder, g.oobURL(token))
 }
 
 // registerOOBLocked registers an OOB token in the run's store and records it for TakeOOBTokens.
@@ -470,6 +490,11 @@ func (g *Generator) countBodyIterations() int {
 	if is(payloads.CatMaliciousTypeConfusion) && len(payloads.MaliciousTypeConfusion) > bodyCount {
 		bodyCount = len(payloads.MaliciousTypeConfusion)
 	}
+	if is(payloads.CatMaliciousFileUpload) {
+		if n := payloads.MaliciousUploadCount(g.settings.EnableEICARProbe); n > bodyCount {
+			bodyCount = n
+		}
+	}
 	return bodyCount
 }
 
@@ -478,16 +503,18 @@ func (g *Generator) SecurityHeaderIterations() int {
 	if g.profile != swagger.ProfileMalicious {
 		return 0
 	}
+	// A header two categories fuzz needs the values of both, one after the other
+	// (GenerateSecurityHeaders).
+	perHeader := make(map[string]int, 16)
 	secHeaderCount := 0
 	is := g.isCategoryEnabled
 	for _, def := range payloads.SecurityHeaderPayloads {
 		if !is(def.Category) {
 			continue
 		}
-		for _, values := range def.Headers {
-			if len(values) > secHeaderCount {
-				secHeaderCount = len(values)
-			}
+		for name, values := range def.Headers {
+			perHeader[name] += len(values)
+			secHeaderCount = max(secHeaderCount, perHeader[name])
 		}
 	}
 	return secHeaderCount
