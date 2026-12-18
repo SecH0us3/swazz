@@ -20,7 +20,7 @@
     "workerd": "^1.20261121.1"
   },
   "dependencies": {
-    "@simplewebauthn/server": "^14.1.0",
+    "@simplewebauthn/server": "^14.2.1",
     "@swazz/shared": "*",
     "hono": "^5.0.0",
     "ulidx": "^2.4.1",
