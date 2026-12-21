@@ -45,10 +45,35 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.workflow == 'true' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.release_meta.outputs.release_tag }}
+      sha256sums_sha256: ${{ steps.package_archives.outputs.sha256sums_sha256 }}
     steps:
       - name: Checkout
         # v6.0.2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Determine release tag and version
+        id: release_meta
+        shell: bash
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            RELEASE_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            RELEASE_TAG="rev-${GITHUB_SHA}"
+            RELEASE_VERSION="rev-$(git rev-parse --short HEAD)"
+          fi
+          {
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "RELEASE_VERSION=${RELEASE_VERSION}"
+          } >> "$GITHUB_ENV"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve license public key
         env:
@@ -83,11 +108,41 @@ jobs:
       - name: Build Binaries
         run: |
           cd packages/container
-          LDFLAGS="-s -w -X swazz-engine/internal/license.DefaultPublicKeyHex=${LICENSE_PUBKEY_HEX}"
+          LDFLAGS="-s -w -X swazz-engine/internal/license.DefaultPublicKeyHex=${LICENSE_PUBKEY_HEX} -X main.Version=${RELEASE_VERSION}"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$LDFLAGS" -o swazz-engine-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$LDFLAGS" -o swazz-engine-linux-arm64 .
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="$LDFLAGS" -o swazz-engine-darwin-amd64 .
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$LDFLAGS" -o swazz-engine-darwin-arm64 .
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$LDFLAGS" -o swazz-engine-windows-amd64.exe .
+
+      - name: Package release archives and SHA256SUMS.txt
+        id: package_archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT_DIR="$(pwd)"
+          DIST_DIR="${ROOT_DIR}/packages/container"
+          for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
+            STAGE_DIR="$(mktemp -d)"
+            install -m 0755 "${DIST_DIR}/swazz-engine-${target}" "${STAGE_DIR}/swazz-engine"
+            install -m 0644 "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/LICENSE"
+            tar -C "${STAGE_DIR}" -czf "${DIST_DIR}/swazz-${RELEASE_TAG}-${target}.tar.gz" swazz-engine LICENSE
+            rm -rf "${STAGE_DIR}"
+          done
+          cd "${DIST_DIR}"
+          sha256sum \
+            "swazz-${RELEASE_TAG}-darwin-arm64.tar.gz" \
+            "swazz-${RELEASE_TAG}-darwin-amd64.tar.gz" \
+            "swazz-${RELEASE_TAG}-linux-amd64.tar.gz" \
+            "swazz-${RELEASE_TAG}-linux-arm64.tar.gz" \
+            swazz-engine-linux-amd64 \
+            swazz-engine-linux-arm64 \
+            swazz-engine-darwin-amd64 \
+            swazz-engine-darwin-arm64 \
+            swazz-engine-windows-amd64.exe > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          SHA256SUMS_SHA256="$(sha256sum SHA256SUMS.txt | awk '{print $1}')"
+          echo "sha256sums_sha256=${SHA256SUMS_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Lowercase repository name
         run: |
@@ -105,9 +160,15 @@ jobs:
         # v3.0.0
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5
         with:
-          tag_name: ${{ github.ref_name == 'master' && format('rev-{0}', github.sha) || github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ github.ref_name == 'master' && format('Commit {0}', github.sha) || github.ref_name }}
           body: |
+            ### Homebrew (macOS & Linux)
+            ```bash
+            brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+            brew install swazz
+            ```
+
             ## Docker Images
 
             We publish two Docker images for each release, including the `latest` tag.
@@ -126,12 +187,166 @@ jobs:
             docker run --rm -v $(pwd):/app ghcr.io/${{ env.REPO_LC }}-cli:${{ env.DOCKER_TAG }} start --config /app/swazz.config.json
             ```
           files: |
+            packages/container/swazz-${{ env.RELEASE_TAG }}-darwin-arm64.tar.gz
+            packages/container/swazz-${{ env.RELEASE_TAG }}-darwin-amd64.tar.gz
+            packages/container/swazz-${{ env.RELEASE_TAG }}-linux-amd64.tar.gz
+            packages/container/swazz-${{ env.RELEASE_TAG }}-linux-arm64.tar.gz
+            packages/container/SHA256SUMS.txt
             packages/container/swazz-engine-linux-amd64
+            packages/container/swazz-engine-linux-arm64
             packages/container/swazz-engine-darwin-amd64
             packages/container/swazz-engine-darwin-arm64
             packages/container/swazz-engine-windows-amd64.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  update-homebrew-formula:
+    name: Update Homebrew Formula PR
+    needs: [release-binaries]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: master
+          persist-credentials: false
+
+      - name: Generate Formula/swazz.rb from verified SHA256SUMS.txt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION_TAG: ${{ needs.release-binaries.outputs.release_tag }}
+          EXPECTED_SUMS_SHA256: ${{ needs.release-binaries.outputs.sha256sums_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${VERSION_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid VERSION_TAG: ${VERSION_TAG}"
+            exit 1
+          fi
+          if ! [[ "${EXPECTED_SUMS_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid EXPECTED_SUMS_SHA256: ${EXPECTED_SUMS_SHA256}"
+            exit 1
+          fi
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          gh release download "${VERSION_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern 'SHA256SUMS.txt' --dir "${TMP_DIR}"
+          bash scripts/update-homebrew-formula.sh \
+            --sums-file "${TMP_DIR}/SHA256SUMS.txt" \
+            --expected-sums-sha256 "${EXPECTED_SUMS_SHA256}" \
+            "${VERSION_TAG}"
+          ruby -c Formula/swazz.rb
+
+      - name: Create signed commit and open Homebrew PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION_TAG: ${{ needs.release-binaries.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          STATUS_OUTPUT="$(git status --porcelain -- Formula/swazz.rb)"
+          if [ -z "${STATUS_OUTPUT}" ]; then
+            echo "Formula/swazz.rb is already up to date."
+            exit 0
+          fi
+
+          VERSION="${VERSION_TAG#v}"
+          BRANCH="chore/homebrew-${VERSION}"
+          HEADLINE="chore(homebrew): point Formula/swazz.rb at ${VERSION_TAG}"
+          BASE_SHA="$(git rev-parse HEAD)"
+
+          REF_ERR="$(mktemp)"
+          trap 'rm -f "${REF_ERR}"' EXIT
+          if REF_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" 2>"${REF_ERR}")"; then
+            EXPECTED_HEAD_OID="$(printf '%s' "${REF_JSON}" | jq -r '.object.sha')"
+            COMMIT_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${EXPECTED_HEAD_OID}")"
+            IS_VERIFIED="$(printf '%s' "${COMMIT_JSON}" | jq -r '.commit.verification.verified // false')"
+            if [ "${IS_VERIFIED}" != "true" ]; then
+              echo "::error::Existing branch ${BRANCH} HEAD commit ${EXPECTED_HEAD_OID} is not signed/verified."
+              exit 1
+            fi
+            COMPARE_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_SHA}...${EXPECTED_HEAD_OID}")"
+            NON_FORMULA="$(printf '%s' "${COMPARE_JSON}" | jq -r '[.files[]? | select(.filename != "Formula/swazz.rb") | .filename] | length')"
+            if [ "${NON_FORMULA}" != "0" ]; then
+              echo "::error::Existing branch ${BRANCH} modifies files other than Formula/swazz.rb."
+              exit 1
+            fi
+            LOCAL_BLOB_SHA="$(git hash-object Formula/swazz.rb)"
+            REMOTE_BLOB_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/contents/Formula/swazz.rb?ref=${EXPECTED_HEAD_OID}" --jq '.sha' 2>/dev/null || true)"
+            if [ -n "${REMOTE_BLOB_SHA}" ] && [ "${LOCAL_BLOB_SHA}" = "${REMOTE_BLOB_SHA}" ]; then
+              NEED_COMMIT=false
+            else
+              NEED_COMMIT=true
+            fi
+          else
+            if grep -qE '404|Not Found' "${REF_ERR}"; then
+              gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+                -f "ref=refs/heads/${BRANCH}" \
+                -f "sha=${BASE_SHA}" >/dev/null
+              EXPECTED_HEAD_OID="${BASE_SHA}"
+              NEED_COMMIT=true
+            else
+              cat "${REF_ERR}" >&2
+              exit 1
+            fi
+          fi
+
+          if [ "${NEED_COMMIT}" = "true" ]; then
+            CONTENT_B64="$(base64 -w 0 Formula/swazz.rb)"
+            GQL_QUERY='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }'
+            RESP="$(jq -n \
+              --arg query "${GQL_QUERY}" \
+              --arg repo "${GITHUB_REPOSITORY}" \
+              --arg branch "${BRANCH}" \
+              --arg oid "${EXPECTED_HEAD_OID}" \
+              --arg headline "${HEADLINE}" \
+              --arg contents "${CONTENT_B64}" \
+              '{
+                query: $query,
+                variables: {
+                  input: {
+                    branch: { repositoryNameWithOwner: $repo, branchName: $branch },
+                    expectedHeadOid: $oid,
+                    message: { headline: $headline },
+                    fileChanges: { additions: [{ path: "Formula/swazz.rb", contents: $contents }] }
+                  }
+                }
+              }' | gh api graphql --input -)"
+            COMMIT_OID="$(printf '%s' "${RESP}" | jq -r '.data.createCommitOnBranch.commit.oid // empty')"
+            SIG_VALID="$(printf '%s' "${RESP}" | jq -r '.data.createCommitOnBranch.commit.signature.isValid // false')"
+            if [ -z "${COMMIT_OID}" ] || [ "${SIG_VALID}" != "true" ]; then
+              echo "::error::Failed to create signed commit via GraphQL: ${RESP}"
+              exit 1
+            fi
+          fi
+
+          EXISTING_PR="$(gh pr list --repo "${GITHUB_REPOSITORY}" --base master --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "${EXISTING_PR}" ]; then
+            PR_ERR="$(mktemp)"
+            if ! gh pr create \
+              --repo "${GITHUB_REPOSITORY}" \
+              --base master \
+              --head "${BRANCH}" \
+              --title "${HEADLINE}" \
+              --body "Automated Homebrew formula update for ${VERSION_TAG}." 2>"${PR_ERR}"; then
+              ERR_MSG="$(cat "${PR_ERR}")"
+              rm -f "${PR_ERR}"
+              if printf '%s' "${ERR_MSG}" | grep -qi 'not permitted to create or approve pull requests'; then
+                echo "::warning::GitHub Actions is not permitted to create or approve pull requests. Enable 'Allow GitHub Actions to create and approve pull requests' in repository settings."
+                echo "Homebrew formula branch \`${BRANCH}\` was updated, but PR creation is disabled. [Open PR manually](https://github.com/${GITHUB_REPOSITORY}/compare/master...${BRANCH}?expand=1)" >> "${GITHUB_STEP_SUMMARY}"
+                exit 0
+              fi
+              printf '%s\n' "${ERR_MSG}" >&2
+              exit 1
+            fi
+            rm -f "${PR_ERR}"
+          fi
 
   docker-release:
     name: Build and Push Docker Image

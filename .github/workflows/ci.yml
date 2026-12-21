@@ -36,6 +36,7 @@ jobs:
       edge: ${{ steps.filter.outputs.edge }}
       e2e: ${{ steps.filter.outputs.e2e }}
       extension: ${{ steps.filter.outputs.extension }}
+      homebrew: ${{ steps.filter.outputs.homebrew }}
       lockfile: ${{ steps.filter.outputs.lockfile }}
       # True when the change touches at least one non-test (runtime) file.
       # Used to keep the slow E2E shards from running on unit-test-only changes.
@@ -116,6 +117,12 @@ jobs:
               - 'package-lock.json'
               - '.github/dependabot.yml'
               - '.github/workflows/ci.yml'
+            homebrew:
+              - 'Formula/**'
+              - 'scripts/update-homebrew-formula.sh'
+              - 'scripts/test-homebrew-formula.sh'
+              - '.github/workflows/release.yml'
+              - '.github/workflows/ci.yml'
 
   builtin-credentials:
     name: No built-in credentials
@@ -125,6 +132,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Reject API-key literals and seeded accounts in entry points and scripts
         run: bash scripts/check-builtin-credentials.sh
+
+  homebrew-formula:
+    name: Test Homebrew Formula
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.homebrew == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Run Homebrew formula tests
+        run: bash scripts/test-homebrew-formula.sh
 
   lockfile-sync:
     name: Check npm lockfile

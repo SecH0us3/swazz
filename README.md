@@ -78,8 +78,20 @@ Swazz is divided into multiple packages across the stack. The coverage is contin
 
 ## 📦 Installation
 
+### Homebrew (macOS & Linux)
+Install the CLI and runner engine via [Homebrew](https://brew.sh) on macOS (Apple Silicon and Intel) and Linux (`amd64` and `arm64`):
+```bash
+brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+brew install swazz
+```
+This installs `swazz-engine` and creates a `swazz` symlink. To update to a newer release:
+```bash
+brew upgrade swazz
+```
+> **Note:** `Formula/swazz.rb` is automatically updated on `master` for each stable release tag starting with `v1.3.0`.
+
 ### Download Binary
-Every push to `master` that changes the engine (`packages/container/`) or the workflows publishes a release (`rev-<commit-sha>`); version tags publish one too on the [Releases](https://github.com/SecH0us3/swazz/releases) page with these assets: `swazz-engine-linux-amd64`, `swazz-engine-darwin-amd64`, `swazz-engine-darwin-arm64` and `swazz-engine-windows-amd64.exe` (there is no linux-arm64 build; use the [container image](#docker--compose) or [build from source](#build-from-source)). Rename the file to `swazz-engine` and make it executable:
+Every push to `master` that changes the engine (`packages/container/`) or the workflows publishes a release (`rev-<commit-sha>`); version tags publish one too on the [Releases](https://github.com/SecH0us3/swazz/releases) page with these assets: `swazz-engine-linux-amd64`, `swazz-engine-linux-arm64`, `swazz-engine-darwin-amd64`, `swazz-engine-darwin-arm64`, `swazz-engine-windows-amd64.exe`, `.tar.gz` archives, and `SHA256SUMS.txt`. Rename the file to `swazz-engine` and make it executable:
 ```bash
 mv swazz-engine-darwin-arm64 swazz-engine   # pick the asset for your OS/arch
 chmod +x swazz-engine
