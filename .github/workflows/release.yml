@@ -12,6 +12,10 @@ permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -45,10 +49,35 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.workflow == 'true' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.release_meta.outputs.release_tag }}
+      sha256sums_sha256: ${{ steps.verify_release.outputs.sha256sums_sha256 }}
     steps:
       - name: Checkout
         # v6.0.2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Determine release tag and version
+        id: release_meta
+        shell: bash
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            RELEASE_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            RELEASE_TAG="rev-${GITHUB_SHA}"
+            RELEASE_VERSION="rev-$(git rev-parse --short HEAD)"
+          fi
+          {
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "RELEASE_VERSION=${RELEASE_VERSION}"
+          } >> "$GITHUB_ENV"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve license public key
         env:
@@ -83,31 +112,198 @@ jobs:
       - name: Build Binaries
         run: |
           cd packages/container
-          LDFLAGS="-s -w -X swazz-engine/internal/license.DefaultPublicKeyHex=${LICENSE_PUBKEY_HEX}"
+          LDFLAGS="-s -w -X swazz-engine/internal/license.DefaultPublicKeyHex=${LICENSE_PUBKEY_HEX} -X main.Version=${RELEASE_VERSION}"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$LDFLAGS" -o swazz-engine-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$LDFLAGS" -o swazz-engine-linux-arm64 .
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="$LDFLAGS" -o swazz-engine-darwin-amd64 .
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$LDFLAGS" -o swazz-engine-darwin-arm64 .
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$LDFLAGS" -o swazz-engine-windows-amd64.exe .
 
+      - name: Package release archives and SHA256SUMS.txt
+        id: package_archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ROOT_DIR="$(pwd)"
+          DIST_DIR="${ROOT_DIR}/packages/container"
+          for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
+            STAGE_DIR="$(mktemp -d)"
+            install -m 0755 "${DIST_DIR}/swazz-engine-${target}" "${STAGE_DIR}/swazz-engine"
+            install -m 0644 "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/LICENSE"
+            tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+              -C "${STAGE_DIR}" -cf - swazz-engine LICENSE | gzip -n > "${DIST_DIR}/swazz-${RELEASE_TAG}-${target}.tar.gz"
+            rm -rf "${STAGE_DIR}"
+          done
+          cd "${DIST_DIR}"
+          sha256sum \
+            "swazz-${RELEASE_TAG}-darwin-arm64.tar.gz" \
+            "swazz-${RELEASE_TAG}-darwin-amd64.tar.gz" \
+            "swazz-${RELEASE_TAG}-linux-amd64.tar.gz" \
+            "swazz-${RELEASE_TAG}-linux-arm64.tar.gz" \
+            swazz-engine-linux-amd64 \
+            swazz-engine-linux-arm64 \
+            swazz-engine-darwin-amd64 \
+            swazz-engine-darwin-arm64 \
+            swazz-engine-windows-amd64.exe > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          SHA256SUMS_SHA256="$(sha256sum SHA256SUMS.txt | awk '{print $1}')"
+          echo "sha256sums_sha256=${SHA256SUMS_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "EXPECTED_SUMS_SHA256=${SHA256SUMS_SHA256}" >> "$GITHUB_ENV"
+
+      - name: Check existing release completeness
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${EXPECTED_SUMS_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Missing or invalid EXPECTED_SUMS_SHA256 from package_archives: '${EXPECTED_SUMS_SHA256:-}'"
+            exit 1
+          fi
+
+          REL_ERR="$(mktemp)"
+          trap 'rm -f "${REL_ERR}"' EXIT
+          if ! REL_JSON="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets 2>"${REL_ERR}")"; then
+            if grep -qiE 'release not found|not found|404' "${REL_ERR}"; then
+              echo "RELEASE_EXPECTED_SUMS_SHA256=${EXPECTED_SUMS_SHA256}" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            cat "${REL_ERR}" >&2
+            exit 1
+          fi
+
+          HAS_SUMS="$(printf '%s' "${REL_JSON}" | jq -r '[.assets[]? | select(.name == "SHA256SUMS.txt")] | length')"
+          EXPECTED_ASSETS=(
+            "swazz-${RELEASE_TAG}-darwin-arm64.tar.gz"
+            "swazz-${RELEASE_TAG}-darwin-amd64.tar.gz"
+            "swazz-${RELEASE_TAG}-linux-amd64.tar.gz"
+            "swazz-${RELEASE_TAG}-linux-arm64.tar.gz"
+            "swazz-engine-linux-amd64"
+            "swazz-engine-linux-arm64"
+            "swazz-engine-darwin-amd64"
+            "swazz-engine-darwin-arm64"
+            "swazz-engine-windows-amd64.exe"
+          )
+          PRESENT_COUNT=0
+          MISSING_LIST=()
+          for asset in "${EXPECTED_ASSETS[@]}"; do
+            if printf '%s' "${REL_JSON}" | jq -e --arg name "${asset}" '.assets[]? | select(.name == $name)' >/dev/null; then
+              PRESENT_COUNT=$((PRESENT_COUNT + 1))
+            else
+              MISSING_LIST+=("${asset}")
+            fi
+          done
+
+          if [ "${HAS_SUMS}" -eq 0 ] && [ "${PRESENT_COUNT}" -eq 0 ]; then
+            echo "RELEASE_EXPECTED_SUMS_SHA256=${EXPECTED_SUMS_SHA256}" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "${HAS_SUMS}" -eq 0 ] && [ "${PRESENT_COUNT}" -gt 0 ]; then
+            echo "::error::Partial release detected for ${RELEASE_TAG}: ${PRESENT_COUNT} asset(s) already exist without SHA256SUMS.txt."
+            exit 1
+          fi
+          if [ "${HAS_SUMS}" -gt 0 ] && [ "${#MISSING_LIST[@]}" -gt 0 ]; then
+            echo "::error::Partial release detected for ${RELEASE_TAG}: SHA256SUMS.txt exists without expected asset(s): ${MISSING_LIST[*]}."
+            exit 1
+          fi
+          if [ "${HAS_SUMS}" -gt 0 ] && [ "${#MISSING_LIST[@]}" -eq 0 ]; then
+            VERIFY_EXISTING_DIR="$(mktemp -d)"
+            trap 'rm -f "${REL_ERR}"; rm -rf "${VERIFY_EXISTING_DIR}"' EXIT
+            gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --dir "${VERIFY_EXISTING_DIR}" \
+              --pattern 'SHA256SUMS.txt' \
+              --pattern "swazz-${RELEASE_TAG}-darwin-arm64.tar.gz" \
+              --pattern "swazz-${RELEASE_TAG}-darwin-amd64.tar.gz" \
+              --pattern "swazz-${RELEASE_TAG}-linux-amd64.tar.gz" \
+              --pattern "swazz-${RELEASE_TAG}-linux-arm64.tar.gz" \
+              --pattern 'swazz-engine-linux-amd64' \
+              --pattern 'swazz-engine-linux-arm64' \
+              --pattern 'swazz-engine-darwin-amd64' \
+              --pattern 'swazz-engine-darwin-arm64' \
+              --pattern 'swazz-engine-windows-amd64.exe'
+            (
+              cd "${VERIFY_EXISTING_DIR}"
+              EXPECTED_LIST="${EXPECTED_ASSETS[*]}"
+              awk -v expected_str="${EXPECTED_LIST}" '
+                BEGIN {
+                  n = split(expected_str, exp_arr, " ")
+                  for (i = 1; i <= n; i++) {
+                    if (exp_arr[i] != "") expected[exp_arr[i]] = 0
+                  }
+                }
+                {
+                  if ($0 !~ /^[0-9a-f]{64}  [^[:space:]]+$/) {
+                    printf "::error::Invalid line %d in SHA256SUMS.txt: %s\n", NR, $0 > "/dev/stderr"
+                    bad = 1
+                    exit 1
+                  }
+                  fname = substr($0, 67)
+                  if (!(fname in expected)) {
+                    printf "::error::Unexpected entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                    bad = 1
+                    exit 1
+                  }
+                  expected[fname]++
+                  if (expected[fname] > 1) {
+                    printf "::error::Duplicate entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                    bad = 1
+                    exit 1
+                  }
+                }
+                END {
+                  if (bad) exit 1
+                  total = 0
+                  for (fname in expected) {
+                    total++
+                    if (expected[fname] != 1) {
+                      printf "::error::Missing entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                      exit 1
+                    }
+                  }
+                  if (NR != total) {
+                    printf "::error::Expected %d lines in SHA256SUMS.txt, got %d\n", total, NR > "/dev/stderr"
+                    exit 1
+                  }
+                }
+              ' SHA256SUMS.txt
+              sha256sum -c SHA256SUMS.txt
+            )
+            EXISTING_SUMS_SHA256="$(sha256sum "${VERIFY_EXISTING_DIR}/SHA256SUMS.txt" | awk '{print $1}')"
+            echo "RELEASE_EXPECTED_SUMS_SHA256=${EXISTING_SUMS_SHA256}" >> "$GITHUB_ENV"
+          fi
+
       - name: Lowercase repository name
         run: |
-          echo "REPO_LC=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
+          echo "REPO_LC=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Calculate Docker Tag
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.ref_name }}" = "master" ]; then
-            echo "DOCKER_TAG=sha-$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+          if [ "${GITHUB_REF_NAME}" = "master" ]; then
+            echo "DOCKER_TAG=sha-$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           else
-            echo "DOCKER_TAG=${{ github.ref_name }}" >> $GITHUB_ENV
+            echo "DOCKER_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
           fi
 
       - name: Create Release
         # v3.0.0
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5
         with:
-          tag_name: ${{ github.ref_name == 'master' && format('rev-{0}', github.sha) || github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ github.ref_name == 'master' && format('Commit {0}', github.sha) || github.ref_name }}
+          overwrite_files: false
           body: |
+            ### Homebrew (macOS & Linux)
+            ```bash
+            brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+            brew install swazz
+            ```
+
             ## Docker Images
 
             We publish two Docker images for each release, including the `latest` tag.
@@ -126,12 +322,315 @@ jobs:
             docker run --rm -v $(pwd):/app ghcr.io/${{ env.REPO_LC }}-cli:${{ env.DOCKER_TAG }} start --config /app/swazz.config.json
             ```
           files: |
+            packages/container/swazz-${{ env.RELEASE_TAG }}-darwin-arm64.tar.gz
+            packages/container/swazz-${{ env.RELEASE_TAG }}-darwin-amd64.tar.gz
+            packages/container/swazz-${{ env.RELEASE_TAG }}-linux-amd64.tar.gz
+            packages/container/swazz-${{ env.RELEASE_TAG }}-linux-arm64.tar.gz
+            packages/container/SHA256SUMS.txt
             packages/container/swazz-engine-linux-amd64
+            packages/container/swazz-engine-linux-arm64
             packages/container/swazz-engine-darwin-amd64
             packages/container/swazz-engine-darwin-arm64
             packages/container/swazz-engine-windows-amd64.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify published release assets and export SHA256SUMS hash
+        id: verify_release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${RELEASE_EXPECTED_SUMS_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Missing or invalid RELEASE_EXPECTED_SUMS_SHA256: '${RELEASE_EXPECTED_SUMS_SHA256:-}'"
+            exit 1
+          fi
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "${VERIFY_DIR}"' EXIT
+          gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --dir "${VERIFY_DIR}" \
+            --pattern 'SHA256SUMS.txt' \
+            --pattern "swazz-${RELEASE_TAG}-darwin-arm64.tar.gz" \
+            --pattern "swazz-${RELEASE_TAG}-darwin-amd64.tar.gz" \
+            --pattern "swazz-${RELEASE_TAG}-linux-amd64.tar.gz" \
+            --pattern "swazz-${RELEASE_TAG}-linux-arm64.tar.gz" \
+            --pattern 'swazz-engine-linux-amd64' \
+            --pattern 'swazz-engine-linux-arm64' \
+            --pattern 'swazz-engine-darwin-amd64' \
+            --pattern 'swazz-engine-darwin-arm64' \
+            --pattern 'swazz-engine-windows-amd64.exe'
+          cd "${VERIFY_DIR}"
+          EXPECTED_ASSETS=(
+            "swazz-${RELEASE_TAG}-darwin-arm64.tar.gz"
+            "swazz-${RELEASE_TAG}-darwin-amd64.tar.gz"
+            "swazz-${RELEASE_TAG}-linux-amd64.tar.gz"
+            "swazz-${RELEASE_TAG}-linux-arm64.tar.gz"
+            "swazz-engine-linux-amd64"
+            "swazz-engine-linux-arm64"
+            "swazz-engine-darwin-amd64"
+            "swazz-engine-darwin-arm64"
+            "swazz-engine-windows-amd64.exe"
+          )
+          for f in "SHA256SUMS.txt" "${EXPECTED_ASSETS[@]}"; do
+            [ -f "${f}" ] || { echo "::error::Missing published release asset: ${f}"; exit 1; }
+          done
+          PUBLISHED_SUMS_SHA256="$(sha256sum SHA256SUMS.txt | awk '{print $1}')"
+          if [ "${PUBLISHED_SUMS_SHA256}" != "${RELEASE_EXPECTED_SUMS_SHA256}" ]; then
+            echo "::error::Published SHA256SUMS.txt digest mismatch (expected ${RELEASE_EXPECTED_SUMS_SHA256}, got ${PUBLISHED_SUMS_SHA256})."
+            exit 1
+          fi
+          EXPECTED_LIST="${EXPECTED_ASSETS[*]}"
+          awk -v expected_str="${EXPECTED_LIST}" '
+            BEGIN {
+              n = split(expected_str, exp_arr, " ")
+              for (i = 1; i <= n; i++) {
+                if (exp_arr[i] != "") expected[exp_arr[i]] = 0
+              }
+            }
+            {
+              if ($0 !~ /^[0-9a-f]{64}  [^[:space:]]+$/) {
+                printf "::error::Invalid line %d in SHA256SUMS.txt: %s\n", NR, $0 > "/dev/stderr"
+                bad = 1
+                exit 1
+              }
+              fname = substr($0, 67)
+              if (!(fname in expected)) {
+                printf "::error::Unexpected entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                bad = 1
+                exit 1
+              }
+              expected[fname]++
+              if (expected[fname] > 1) {
+                printf "::error::Duplicate entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                bad = 1
+                exit 1
+              }
+            }
+            END {
+              if (bad) exit 1
+              total = 0
+              for (fname in expected) {
+                total++
+                if (expected[fname] != 1) {
+                  printf "::error::Missing entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                  exit 1
+                }
+              }
+              if (NR != total) {
+                printf "::error::Expected %d lines in SHA256SUMS.txt, got %d\n", total, NR > "/dev/stderr"
+                exit 1
+              }
+            }
+          ' SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          echo "sha256sums_sha256=${RELEASE_EXPECTED_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
+
+  update-homebrew-formula:
+    name: Update Homebrew Formula PR
+    needs: [release-binaries]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: master
+          persist-credentials: false
+
+      - name: Generate Formula/swazz.rb from verified SHA256SUMS.txt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION_TAG: ${{ needs.release-binaries.outputs.release_tag }}
+          EXPECTED_SUMS_SHA256: ${{ needs.release-binaries.outputs.sha256sums_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${VERSION_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid VERSION_TAG: ${VERSION_TAG}"
+            exit 1
+          fi
+          if ! [[ "${EXPECTED_SUMS_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid EXPECTED_SUMS_SHA256: ${EXPECTED_SUMS_SHA256}"
+            exit 1
+          fi
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          gh release download "${VERSION_TAG}" --repo "${GITHUB_REPOSITORY}" --dir "${TMP_DIR}" \
+            --pattern 'SHA256SUMS.txt' \
+            --pattern "swazz-${VERSION_TAG}-darwin-arm64.tar.gz" \
+            --pattern "swazz-${VERSION_TAG}-darwin-amd64.tar.gz" \
+            --pattern "swazz-${VERSION_TAG}-linux-amd64.tar.gz" \
+            --pattern "swazz-${VERSION_TAG}-linux-arm64.tar.gz"
+          (
+            cd "${TMP_DIR}"
+            grep -E "^[0-9a-f]{64}  swazz-${VERSION_TAG}-(darwin|linux)-(amd64|arm64)\\.tar\\.gz$" SHA256SUMS.txt > archives.sha256
+            [ "$(wc -l < archives.sha256)" -eq 4 ] || { echo "::error::SHA256SUMS.txt missing expected archive entries"; exit 1; }
+            sha256sum -c archives.sha256
+          )
+          bash scripts/update-homebrew-formula.sh \
+            --sums-file "${TMP_DIR}/SHA256SUMS.txt" \
+            --expected-sums-sha256 "${EXPECTED_SUMS_SHA256}" \
+            "${VERSION_TAG}"
+          ruby -c Formula/swazz.rb
+
+      - name: Create signed commit and open Homebrew PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION_TAG: ${{ needs.release-binaries.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          STATUS_OUTPUT="$(git status --porcelain -- Formula/swazz.rb)"
+          if [ -z "${STATUS_OUTPUT}" ]; then
+            echo "Formula/swazz.rb is already up to date."
+            exit 0
+          fi
+
+          VERSION="${VERSION_TAG#v}"
+          BRANCH="chore/homebrew-${VERSION}"
+          HEADLINE="chore(homebrew): point Formula/swazz.rb at ${VERSION_TAG}"
+          BASE_SHA="$(git rev-parse HEAD)"
+
+          REF_ERR="$(mktemp)"
+          ASKPASS_DIR=""
+          trap 'rm -f "${REF_ERR:-}"; rm -rf "${ASKPASS_DIR:-}"' EXIT
+          if REF_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" 2>"${REF_ERR}")"; then
+            EXPECTED_HEAD_OID="$(printf '%s' "${REF_JSON}" | jq -r '.object.sha')"
+            COMMIT_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${EXPECTED_HEAD_OID}")"
+            IS_VERIFIED="$(printf '%s' "${COMMIT_JSON}" | jq -r '.commit.verification.verified // false')"
+            if [ "${IS_VERIFIED}" != "true" ]; then
+              echo "::error::Existing branch ${BRANCH} HEAD commit ${EXPECTED_HEAD_OID} is not signed/verified."
+              exit 1
+            fi
+            ASKPASS_DIR="$(mktemp -d)"
+            ASKPASS_SCRIPT="${ASKPASS_DIR}/askpass.sh"
+            printf '%s\n' \
+              '#!/usr/bin/env bash' \
+              'case "$1" in' \
+              '  *Username*|*username*) printf "%s\n" "x-access-token" ;;' \
+              '  *) printf "%s\n" "${GH_TOKEN}" ;;' \
+              'esac' > "${ASKPASS_SCRIPT}"
+            chmod 700 "${ASKPASS_SCRIPT}"
+            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${ASKPASS_SCRIPT}" git fetch --no-tags origin "refs/heads/${BRANCH}"
+            rm -rf "${ASKPASS_DIR}"
+            ASKPASS_DIR=""
+            FETCHED_OID="$(git rev-parse FETCH_HEAD)"
+            if [ "${FETCHED_OID}" != "${EXPECTED_HEAD_OID}" ]; then
+              echo "::error::Fetched OID ${FETCHED_OID} does not match expected ${EXPECTED_HEAD_OID}."
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "${BASE_SHA}" FETCH_HEAD; then
+              echo "::error::Existing branch ${BRANCH} (${EXPECTED_HEAD_OID}) is not descended from master (${BASE_SHA})."
+              exit 1
+            fi
+            CHANGED_FILES="$(git diff --no-renames --name-only "${BASE_SHA}..${EXPECTED_HEAD_OID}")"
+            if [ -n "${CHANGED_FILES}" ] && [ "${CHANGED_FILES}" != "Formula/swazz.rb" ]; then
+              echo "::error::Existing branch ${BRANCH} modifies files other than Formula/swazz.rb: ${CHANGED_FILES}"
+              exit 1
+            fi
+            LOCAL_BLOB_SHA="$(git hash-object Formula/swazz.rb)"
+            REMOTE_BLOB_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/contents/Formula/swazz.rb?ref=${EXPECTED_HEAD_OID}" --jq '.sha' 2>/dev/null || true)"
+            if [ -n "${REMOTE_BLOB_SHA}" ] && [ "${LOCAL_BLOB_SHA}" = "${REMOTE_BLOB_SHA}" ]; then
+              NEED_COMMIT=false
+            else
+              NEED_COMMIT=true
+            fi
+          else
+            if grep -qE '404|Not Found' "${REF_ERR}"; then
+              gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+                -f "ref=refs/heads/${BRANCH}" \
+                -f "sha=${BASE_SHA}" >/dev/null
+              EXPECTED_HEAD_OID="${BASE_SHA}"
+              NEED_COMMIT=true
+            else
+              cat "${REF_ERR}" >&2
+              exit 1
+            fi
+          fi
+
+          if [ "${NEED_COMMIT}" = "true" ]; then
+            CONTENT_B64="$(base64 < Formula/swazz.rb | tr -d '\n')"
+            GQL_QUERY='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }'
+            RESP="$(jq -n \
+              --arg query "${GQL_QUERY}" \
+              --arg repo "${GITHUB_REPOSITORY}" \
+              --arg branch "${BRANCH}" \
+              --arg oid "${EXPECTED_HEAD_OID}" \
+              --arg headline "${HEADLINE}" \
+              --arg contents "${CONTENT_B64}" \
+              '{
+                query: $query,
+                variables: {
+                  input: {
+                    branch: { repositoryNameWithOwner: $repo, branchName: $branch },
+                    expectedHeadOid: $oid,
+                    message: { headline: $headline },
+                    fileChanges: { additions: [{ path: "Formula/swazz.rb", contents: $contents }] }
+                  }
+                }
+              }' | gh api graphql --input -)"
+            COMMIT_OID="$(printf '%s' "${RESP}" | jq -r '.data.createCommitOnBranch.commit.oid // empty')"
+            SIG_VALID="$(printf '%s' "${RESP}" | jq -r '.data.createCommitOnBranch.commit.signature.isValid // false')"
+            if [ -z "${COMMIT_OID}" ] || [ "${SIG_VALID}" != "true" ]; then
+              echo "::error::Failed to create signed commit via GraphQL: ${RESP}"
+              exit 1
+            fi
+            FINAL_HEAD_OID="${COMMIT_OID}"
+          else
+            FINAL_HEAD_OID="${EXPECTED_HEAD_OID}"
+          fi
+
+          CURRENT_OID="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --jq '.object.sha')"
+          if [ "${CURRENT_OID}" != "${FINAL_HEAD_OID}" ]; then
+            echo "::error::Branch ${BRANCH} HEAD changed unexpectedly (${CURRENT_OID} != ${FINAL_HEAD_OID})."
+            exit 1
+          fi
+          CURRENT_VERIFIED="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${FINAL_HEAD_OID}" --jq '.commit.verification.verified // false')"
+          if [ "${CURRENT_VERIFIED}" != "true" ]; then
+            echo "::error::Branch ${BRANCH} HEAD commit ${FINAL_HEAD_OID} is not signed/verified."
+            exit 1
+          fi
+
+          EXISTING_PR_JSON="$(gh pr list --repo "${GITHUB_REPOSITORY}" --base master --head "${BRANCH}" --state open --json number,headRefOid)"
+          EXISTING_PR="$(printf '%s' "${EXISTING_PR_JSON}" | jq -r '.[0].number // empty')"
+          if [ -n "${EXISTING_PR}" ]; then
+            PR_HEAD_OID="$(printf '%s' "${EXISTING_PR_JSON}" | jq -r '.[0].headRefOid // empty')"
+            if [ "${PR_HEAD_OID}" != "${FINAL_HEAD_OID}" ]; then
+              echo "::error::Existing PR #${EXISTING_PR} headRefOid (${PR_HEAD_OID}) does not match expected ${FINAL_HEAD_OID}."
+              exit 1
+            fi
+          else
+            PR_ERR="$(mktemp)"
+            if ! PR_URL="$(gh pr create \
+              --repo "${GITHUB_REPOSITORY}" \
+              --base master \
+              --head "${BRANCH}" \
+              --title "${HEADLINE}" \
+              --body "Automated Homebrew formula update for ${VERSION_TAG}." 2>"${PR_ERR}")"; then
+              ERR_MSG="$(cat "${PR_ERR}")"
+              rm -f "${PR_ERR}"
+              if printf '%s' "${ERR_MSG}" | grep -qi 'not permitted to create or approve pull requests'; then
+                echo "::warning::GitHub Actions is not permitted to create or approve pull requests. Enable 'Allow GitHub Actions to create and approve pull requests' in repository settings."
+                echo "Homebrew formula branch \`${BRANCH}\` was updated, but PR creation is disabled. [Open PR manually](https://github.com/${GITHUB_REPOSITORY}/compare/master...${BRANCH}?expand=1)" >> "${GITHUB_STEP_SUMMARY}"
+                exit 0
+              fi
+              printf '%s\n' "${ERR_MSG}" >&2
+              exit 1
+            fi
+            rm -f "${PR_ERR}"
+            CREATED_PR_OID="$(gh pr view "${PR_URL}" --repo "${GITHUB_REPOSITORY}" --json headRefOid --jq '.headRefOid // empty')"
+            if [ "${CREATED_PR_OID}" != "${FINAL_HEAD_OID}" ]; then
+              echo "::error::Created PR (${PR_URL}) headRefOid (${CREATED_PR_OID}) does not match expected ${FINAL_HEAD_OID}."
+              exit 1
+            fi
+          fi
 
   docker-release:
     name: Build and Push Docker Image
@@ -181,13 +680,16 @@ jobs:
           echo "REPO_LC=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
 
       - name: Calculate Docker Tag
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
-          if [ "${{ github.ref_name }}" = "master" ]; then
-            echo "DOCKER_TAG=sha-$(git rev-parse --short HEAD)" >> $GITHUB_ENV
-            echo "DATE_TAG=$(date +'%Y-%m-%d')-${{ github.run_number }}" >> $GITHUB_ENV
+          if [ "${GITHUB_REF_NAME}" = "master" ]; then
+            echo "DOCKER_TAG=sha-$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+            echo "DATE_TAG=$(date +'%Y-%m-%d')-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
           else
-            echo "DOCKER_TAG=${{ github.ref_name }}" >> $GITHUB_ENV
-            echo "DATE_TAG=${{ github.ref_name }}" >> $GITHUB_ENV
+            echo "DOCKER_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+            echo "DATE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
           fi
 
       - name: Login to GitHub Container Registry

@@ -185,6 +185,8 @@ graph TD
 - `npm run deploy:web`: Build and deploy the web dashboard via `wrangler deploy`.
 - `cd packages/extension && npm test`: Run Chrome extension Vitest suite when touching `packages/extension/`.
 - `bash scripts/setup-dev.sh`: **One-time setup.** Symlinks the `swazz-toolkit` plugin.
+- `bash scripts/update-homebrew-formula.sh`: Generates `Formula/swazz.rb` from a verified `SHA256SUMS.txt` for a stable release tag.
+- `bash scripts/test-homebrew-formula.sh`: Validates Homebrew formula generation, error handling, and `.github/workflows/release.yml` invariants.
 
 ### Backend Commands (in `packages/container`)
 - `go run main.go run-agent --coordinator <ws-url> --token <token>`: Join the coordinator as a runner agent.
