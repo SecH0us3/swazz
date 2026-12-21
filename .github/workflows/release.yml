@@ -152,6 +152,7 @@ jobs:
 
           SHA256SUMS_SHA256="$(sha256sum SHA256SUMS.txt | awk '{print $1}')"
           echo "sha256sums_sha256=${SHA256SUMS_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "EXPECTED_SUMS_SHA256=${SHA256SUMS_SHA256}" >> "$GITHUB_ENV"
 
       - name: Check existing release completeness
         shell: bash
@@ -160,10 +161,16 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if ! [[ "${EXPECTED_SUMS_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Missing or invalid EXPECTED_SUMS_SHA256 from package_archives: '${EXPECTED_SUMS_SHA256:-}'"
+            exit 1
+          fi
+
           REL_ERR="$(mktemp)"
           trap 'rm -f "${REL_ERR}"' EXIT
           if ! REL_JSON="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets 2>"${REL_ERR}")"; then
             if grep -qiE 'release not found|not found|404' "${REL_ERR}"; then
+              echo "RELEASE_EXPECTED_SUMS_SHA256=${EXPECTED_SUMS_SHA256}" >> "$GITHUB_ENV"
               exit 0
             fi
             cat "${REL_ERR}" >&2
@@ -192,6 +199,10 @@ jobs:
             fi
           done
 
+          if [ "${HAS_SUMS}" -eq 0 ] && [ "${PRESENT_COUNT}" -eq 0 ]; then
+            echo "RELEASE_EXPECTED_SUMS_SHA256=${EXPECTED_SUMS_SHA256}" >> "$GITHUB_ENV"
+            exit 0
+          fi
           if [ "${HAS_SUMS}" -eq 0 ] && [ "${PRESENT_COUNT}" -gt 0 ]; then
             echo "::error::Partial release detected for ${RELEASE_TAG}: ${PRESENT_COUNT} asset(s) already exist without SHA256SUMS.txt."
             exit 1
@@ -216,8 +227,53 @@ jobs:
               --pattern 'swazz-engine-windows-amd64.exe'
             (
               cd "${VERIFY_EXISTING_DIR}"
+              EXPECTED_LIST="${EXPECTED_ASSETS[*]}"
+              awk -v expected_str="${EXPECTED_LIST}" '
+                BEGIN {
+                  n = split(expected_str, exp_arr, " ")
+                  for (i = 1; i <= n; i++) {
+                    if (exp_arr[i] != "") expected[exp_arr[i]] = 0
+                  }
+                }
+                {
+                  if ($0 !~ /^[0-9a-f]{64}  [^[:space:]]+$/) {
+                    printf "::error::Invalid line %d in SHA256SUMS.txt: %s\n", NR, $0 > "/dev/stderr"
+                    bad = 1
+                    exit 1
+                  }
+                  fname = substr($0, 67)
+                  if (!(fname in expected)) {
+                    printf "::error::Unexpected entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                    bad = 1
+                    exit 1
+                  }
+                  expected[fname]++
+                  if (expected[fname] > 1) {
+                    printf "::error::Duplicate entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                    bad = 1
+                    exit 1
+                  }
+                }
+                END {
+                  if (bad) exit 1
+                  total = 0
+                  for (fname in expected) {
+                    total++
+                    if (expected[fname] != 1) {
+                      printf "::error::Missing entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                      exit 1
+                    }
+                  }
+                  if (NR != total) {
+                    printf "::error::Expected %d lines in SHA256SUMS.txt, got %d\n", total, NR > "/dev/stderr"
+                    exit 1
+                  }
+                }
+              ' SHA256SUMS.txt
               sha256sum -c SHA256SUMS.txt
             )
+            EXISTING_SUMS_SHA256="$(sha256sum "${VERIFY_EXISTING_DIR}/SHA256SUMS.txt" | awk '{print $1}')"
+            echo "RELEASE_EXPECTED_SUMS_SHA256=${EXISTING_SUMS_SHA256}" >> "$GITHUB_ENV"
           fi
 
       - name: Lowercase repository name
@@ -287,6 +343,10 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if ! [[ "${RELEASE_EXPECTED_SUMS_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Missing or invalid RELEASE_EXPECTED_SUMS_SHA256: '${RELEASE_EXPECTED_SUMS_SHA256:-}'"
+            exit 1
+          fi
           VERIFY_DIR="$(mktemp -d)"
           trap 'rm -rf "${VERIFY_DIR}"' EXIT
           gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --dir "${VERIFY_DIR}" \
@@ -301,22 +361,70 @@ jobs:
             --pattern 'swazz-engine-darwin-arm64' \
             --pattern 'swazz-engine-windows-amd64.exe'
           cd "${VERIFY_DIR}"
-          for f in \
-            "SHA256SUMS.txt" \
-            "swazz-${RELEASE_TAG}-darwin-arm64.tar.gz" \
-            "swazz-${RELEASE_TAG}-darwin-amd64.tar.gz" \
-            "swazz-${RELEASE_TAG}-linux-amd64.tar.gz" \
-            "swazz-${RELEASE_TAG}-linux-arm64.tar.gz" \
-            "swazz-engine-linux-amd64" \
-            "swazz-engine-linux-arm64" \
-            "swazz-engine-darwin-amd64" \
-            "swazz-engine-darwin-arm64" \
-            "swazz-engine-windows-amd64.exe"; do
+          EXPECTED_ASSETS=(
+            "swazz-${RELEASE_TAG}-darwin-arm64.tar.gz"
+            "swazz-${RELEASE_TAG}-darwin-amd64.tar.gz"
+            "swazz-${RELEASE_TAG}-linux-amd64.tar.gz"
+            "swazz-${RELEASE_TAG}-linux-arm64.tar.gz"
+            "swazz-engine-linux-amd64"
+            "swazz-engine-linux-arm64"
+            "swazz-engine-darwin-amd64"
+            "swazz-engine-darwin-arm64"
+            "swazz-engine-windows-amd64.exe"
+          )
+          for f in "SHA256SUMS.txt" "${EXPECTED_ASSETS[@]}"; do
             [ -f "${f}" ] || { echo "::error::Missing published release asset: ${f}"; exit 1; }
           done
-          sha256sum -c SHA256SUMS.txt
           PUBLISHED_SUMS_SHA256="$(sha256sum SHA256SUMS.txt | awk '{print $1}')"
-          echo "sha256sums_sha256=${PUBLISHED_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
+          if [ "${PUBLISHED_SUMS_SHA256}" != "${RELEASE_EXPECTED_SUMS_SHA256}" ]; then
+            echo "::error::Published SHA256SUMS.txt digest mismatch (expected ${RELEASE_EXPECTED_SUMS_SHA256}, got ${PUBLISHED_SUMS_SHA256})."
+            exit 1
+          fi
+          EXPECTED_LIST="${EXPECTED_ASSETS[*]}"
+          awk -v expected_str="${EXPECTED_LIST}" '
+            BEGIN {
+              n = split(expected_str, exp_arr, " ")
+              for (i = 1; i <= n; i++) {
+                if (exp_arr[i] != "") expected[exp_arr[i]] = 0
+              }
+            }
+            {
+              if ($0 !~ /^[0-9a-f]{64}  [^[:space:]]+$/) {
+                printf "::error::Invalid line %d in SHA256SUMS.txt: %s\n", NR, $0 > "/dev/stderr"
+                bad = 1
+                exit 1
+              }
+              fname = substr($0, 67)
+              if (!(fname in expected)) {
+                printf "::error::Unexpected entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                bad = 1
+                exit 1
+              }
+              expected[fname]++
+              if (expected[fname] > 1) {
+                printf "::error::Duplicate entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                bad = 1
+                exit 1
+              }
+            }
+            END {
+              if (bad) exit 1
+              total = 0
+              for (fname in expected) {
+                total++
+                if (expected[fname] != 1) {
+                  printf "::error::Missing entry in SHA256SUMS.txt: %s\n", fname > "/dev/stderr"
+                  exit 1
+                }
+              }
+              if (NR != total) {
+                printf "::error::Expected %d lines in SHA256SUMS.txt, got %d\n", total, NR > "/dev/stderr"
+                exit 1
+              }
+            }
+          ' SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          echo "sha256sums_sha256=${RELEASE_EXPECTED_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
 
   update-homebrew-formula:
     name: Update Homebrew Formula PR

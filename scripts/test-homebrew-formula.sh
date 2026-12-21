@@ -165,6 +165,7 @@ fi
 
 # 5. Behavioral tests executing extracted release.yml workflow steps with mock gh & git
 STEP_CHECK_RELEASE="${TMP_ROOT}/step_check_release.sh"
+STEP_VERIFY_RELEASE="${TMP_ROOT}/step_verify_release.sh"
 STEP_GEN_FORMULA="${TMP_ROOT}/step_gen_formula.sh"
 STEP_OPEN_PR="${TMP_ROOT}/step_open_pr.sh"
 
@@ -173,9 +174,10 @@ ruby -ryaml -e '
   rb_steps = wf.fetch("jobs").fetch("release-binaries").fetch("steps")
   uh_steps = wf.fetch("jobs").fetch("update-homebrew-formula").fetch("steps")
   File.write(ARGV[1], rb_steps.find { |s| s["name"] == "Check existing release completeness" }.fetch("run"))
-  File.write(ARGV[2], uh_steps.find { |s| s["name"] == "Generate Formula/swazz.rb from verified SHA256SUMS.txt" }.fetch("run"))
-  File.write(ARGV[3], uh_steps.find { |s| s["name"] == "Create signed commit and open Homebrew PR" }.fetch("run"))
-' "${RELEASE_YML}" "${STEP_CHECK_RELEASE}" "${STEP_GEN_FORMULA}" "${STEP_OPEN_PR}"
+  File.write(ARGV[2], rb_steps.find { |s| s["name"] == "Verify published release assets and export SHA256SUMS hash" }.fetch("run"))
+  File.write(ARGV[3], uh_steps.find { |s| s["name"] == "Generate Formula/swazz.rb from verified SHA256SUMS.txt" }.fetch("run"))
+  File.write(ARGV[4], uh_steps.find { |s| s["name"] == "Create signed commit and open Homebrew PR" }.fetch("run"))
+' "${RELEASE_YML}" "${STEP_CHECK_RELEASE}" "${STEP_VERIFY_RELEASE}" "${STEP_GEN_FORMULA}" "${STEP_OPEN_PR}"
 
 MOCK_BIN="${TMP_ROOT}/mock_bin"
 mkdir -p "${MOCK_BIN}"
@@ -197,6 +199,10 @@ shift 2 || true
 
 case "${cmd}:${sub}" in
   release:view)
+    if [ "${MOCK_GH_RELEASE_404:-false}" = "true" ]; then
+      echo "release not found" >&2
+      exit 1
+    fi
     cat "${MOCK_GH_RELEASE_JSON}"
     ;;
   release:download)
@@ -293,6 +299,47 @@ for f in "${ALL_ASSETS[@]}"; do
   printf 'content-%s\n' "${f}" > "${REL_TEST_DIR}/assets/${f}"
 done
 (cd "${REL_TEST_DIR}/assets" && PATH="${MOCK_BIN}:${PATH}" sha256sum "${ALL_ASSETS[@]}" > SHA256SUMS.txt)
+VALID_SUMS_SHA256="$(compute_sha256 "${REL_TEST_DIR}/assets/SHA256SUMS.txt")"
+BUILD_EXPECTED_SHA256="1111111111111111111111111111111111111111111111111111111111111111"
+
+# New release (404) -> pins RELEASE_EXPECTED_SUMS_SHA256 to build EXPECTED_SUMS_SHA256
+ENV_NEW="${REL_TEST_DIR}/env_new"
+: > "${ENV_NEW}"
+(
+  cd "${TMP_ROOT}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  RELEASE_TAG="v1.3.0" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  GITHUB_ENV="${ENV_NEW}" \
+  EXPECTED_SUMS_SHA256="${BUILD_EXPECTED_SHA256}" \
+  MOCK_GH_RELEASE_404="true" \
+  bash "${STEP_CHECK_RELEASE}"
+)
+grep -qFx "RELEASE_EXPECTED_SUMS_SHA256=${BUILD_EXPECTED_SHA256}" "${ENV_NEW}" || {
+  echo "FAIL: new release preflight should pin RELEASE_EXPECTED_SUMS_SHA256 to EXPECTED_SUMS_SHA256" >&2
+  exit 1
+}
+
+# Existing release with 0 assets -> pins RELEASE_EXPECTED_SUMS_SHA256 to build EXPECTED_SUMS_SHA256
+printf '{"assets":[]}\n' > "${REL_TEST_DIR}/empty.json"
+ENV_EMPTY="${REL_TEST_DIR}/env_empty"
+: > "${ENV_EMPTY}"
+(
+  cd "${TMP_ROOT}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  RELEASE_TAG="v1.3.0" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  GITHUB_ENV="${ENV_EMPTY}" \
+  EXPECTED_SUMS_SHA256="${BUILD_EXPECTED_SHA256}" \
+  MOCK_GH_RELEASE_JSON="${REL_TEST_DIR}/empty.json" \
+  bash "${STEP_CHECK_RELEASE}"
+)
+grep -qFx "RELEASE_EXPECTED_SUMS_SHA256=${BUILD_EXPECTED_SHA256}" "${ENV_EMPTY}" || {
+  echo "FAIL: empty existing release preflight should pin RELEASE_EXPECTED_SUMS_SHA256 to EXPECTED_SUMS_SHA256" >&2
+  exit 1
+}
 
 # Partial 1: archive exists without SHA256SUMS.txt -> exit 1
 printf '{"assets":[{"name":"swazz-v1.3.0-darwin-arm64.tar.gz"}]}\n' > "${REL_TEST_DIR}/partial1.json"
@@ -303,6 +350,8 @@ set +e
   RELEASE_TAG="v1.3.0" \
   GH_TOKEN="dummy" \
   GITHUB_REPOSITORY="SecH0us3/swazz" \
+  GITHUB_ENV="${REL_TEST_DIR}/env_p1" \
+  EXPECTED_SUMS_SHA256="${BUILD_EXPECTED_SHA256}" \
   MOCK_GH_RELEASE_JSON="${REL_TEST_DIR}/partial1.json" \
   bash "${STEP_CHECK_RELEASE}"
 ) >/dev/null 2>&1
@@ -319,6 +368,8 @@ set +e
   RELEASE_TAG="v1.3.0" \
   GH_TOKEN="dummy" \
   GITHUB_REPOSITORY="SecH0us3/swazz" \
+  GITHUB_ENV="${REL_TEST_DIR}/env_p2" \
+  EXPECTED_SUMS_SHA256="${BUILD_EXPECTED_SHA256}" \
   MOCK_GH_RELEASE_JSON="${REL_TEST_DIR}/partial2.json" \
   bash "${STEP_CHECK_RELEASE}"
 ) >/dev/null 2>&1
@@ -326,11 +377,31 @@ RC=$?
 set -e
 [ "${RC}" -ne 0 ] || { echo "FAIL: partial release (SHA256SUMS.txt without all archives) should fail" >&2; exit 1; }
 
-# Divergent assets: all 10 assets present, but one archive mismatches SHA256SUMS.txt -> exit 1
+# Complete existing release -> validates 9-entry manifest & pins RELEASE_EXPECTED_SUMS_SHA256 to existing SHA256SUMS.txt
 ruby -rjson -e '
   names = ARGV + ["SHA256SUMS.txt"]
   puts JSON.generate({ "assets" => names.map { |n| { "name" => n } } })
 ' "${ALL_ASSETS[@]}" > "${REL_TEST_DIR}/complete.json"
+ENV_COMPLETE="${REL_TEST_DIR}/env_complete"
+: > "${ENV_COMPLETE}"
+(
+  cd "${TMP_ROOT}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  RELEASE_TAG="v1.3.0" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  GITHUB_ENV="${ENV_COMPLETE}" \
+  EXPECTED_SUMS_SHA256="${BUILD_EXPECTED_SHA256}" \
+  MOCK_GH_RELEASE_JSON="${REL_TEST_DIR}/complete.json" \
+  MOCK_GH_ASSETS_DIR="${REL_TEST_DIR}/assets" \
+  bash "${STEP_CHECK_RELEASE}"
+)
+grep -qFx "RELEASE_EXPECTED_SUMS_SHA256=${VALID_SUMS_SHA256}" "${ENV_COMPLETE}" || {
+  echo "FAIL: complete existing release preflight should pin RELEASE_EXPECTED_SUMS_SHA256 to existing SHA256SUMS.txt digest" >&2
+  exit 1
+}
+
+# Divergent assets: all 10 assets present, but one archive mismatches SHA256SUMS.txt -> exit 1
 cp -r "${REL_TEST_DIR}/assets" "${REL_TEST_DIR}/divergent_assets"
 printf 'corrupted\n' > "${REL_TEST_DIR}/divergent_assets/swazz-v1.3.0-linux-arm64.tar.gz"
 
@@ -341,6 +412,8 @@ set +e
   RELEASE_TAG="v1.3.0" \
   GH_TOKEN="dummy" \
   GITHUB_REPOSITORY="SecH0us3/swazz" \
+  GITHUB_ENV="${REL_TEST_DIR}/env_div" \
+  EXPECTED_SUMS_SHA256="${BUILD_EXPECTED_SHA256}" \
   MOCK_GH_RELEASE_JSON="${REL_TEST_DIR}/complete.json" \
   MOCK_GH_ASSETS_DIR="${REL_TEST_DIR}/divergent_assets" \
   bash "${STEP_CHECK_RELEASE}"
@@ -365,6 +438,95 @@ set +e
 RC=$?
 set -e
 [ "${RC}" -ne 0 ] || { echo "FAIL: divergent assets before formula generation should fail" >&2; exit 1; }
+
+# 5a-verify. Behavioral matrix on extracted verify_release step
+run_verify_release_case() {
+  local assets_dir="$1"
+  local expected_digest="$2"
+  local out_file="$3"
+  : > "${out_file}"
+  (
+    cd "${TMP_ROOT}"
+    PATH="${MOCK_BIN}:${PATH}" \
+    RELEASE_TAG="v1.3.0" \
+    GH_TOKEN="dummy" \
+    GITHUB_REPOSITORY="SecH0us3/swazz" \
+    GITHUB_OUTPUT="${out_file}" \
+    RELEASE_EXPECTED_SUMS_SHA256="${expected_digest}" \
+    MOCK_GH_ASSETS_DIR="${assets_dir}" \
+    bash "${STEP_VERIFY_RELEASE}"
+  )
+}
+
+# Matrix 1: manifest with only 1 archive -> exit 1
+cp -r "${REL_TEST_DIR}/assets" "${REL_TEST_DIR}/vr_one_archive"
+head -n 1 "${REL_TEST_DIR}/assets/SHA256SUMS.txt" > "${REL_TEST_DIR}/vr_one_archive/SHA256SUMS.txt"
+SUMS_HASH_1="$(compute_sha256 "${REL_TEST_DIR}/vr_one_archive/SHA256SUMS.txt")"
+set +e
+run_verify_release_case "${REL_TEST_DIR}/vr_one_archive" "${SUMS_HASH_1}" "${REL_TEST_DIR}/vr_out_1" >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL (verify_release matrix 1): 1-archive manifest should fail" >&2; exit 1; }
+
+# Matrix 2: manifest with 4 archives without 5 raw binaries -> exit 1
+cp -r "${REL_TEST_DIR}/assets" "${REL_TEST_DIR}/vr_four_archives"
+head -n 4 "${REL_TEST_DIR}/assets/SHA256SUMS.txt" > "${REL_TEST_DIR}/vr_four_archives/SHA256SUMS.txt"
+SUMS_HASH_2="$(compute_sha256 "${REL_TEST_DIR}/vr_four_archives/SHA256SUMS.txt")"
+set +e
+run_verify_release_case "${REL_TEST_DIR}/vr_four_archives" "${SUMS_HASH_2}" "${REL_TEST_DIR}/vr_out_2" >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL (verify_release matrix 2): 4-archive manifest without raw binaries should fail" >&2; exit 1; }
+
+# Matrix 3: manifest with duplicate line -> exit 1
+cp -r "${REL_TEST_DIR}/assets" "${REL_TEST_DIR}/vr_dup"
+head -n 1 "${REL_TEST_DIR}/assets/SHA256SUMS.txt" >> "${REL_TEST_DIR}/vr_dup/SHA256SUMS.txt"
+SUMS_HASH_3="$(compute_sha256 "${REL_TEST_DIR}/vr_dup/SHA256SUMS.txt")"
+set +e
+run_verify_release_case "${REL_TEST_DIR}/vr_dup" "${SUMS_HASH_3}" "${REL_TEST_DIR}/vr_out_3" >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL (verify_release matrix 3): duplicate line in manifest should fail" >&2; exit 1; }
+
+# Matrix 4: manifest with extraneous file/path -> exit 1
+cp -r "${REL_TEST_DIR}/assets" "${REL_TEST_DIR}/vr_extra"
+printf 'extra\n' > "${REL_TEST_DIR}/vr_extra/extra.txt"
+(cd "${REL_TEST_DIR}/vr_extra" && PATH="${MOCK_BIN}:${PATH}" sha256sum ./extra.txt >> SHA256SUMS.txt)
+SUMS_HASH_4="$(compute_sha256 "${REL_TEST_DIR}/vr_extra/SHA256SUMS.txt")"
+set +e
+run_verify_release_case "${REL_TEST_DIR}/vr_extra" "${SUMS_HASH_4}" "${REL_TEST_DIR}/vr_out_4" >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL (verify_release matrix 4): extraneous path in manifest should fail" >&2; exit 1; }
+
+# Matrix 5: manifest with wrong hash -> exit 1
+cp -r "${REL_TEST_DIR}/assets" "${REL_TEST_DIR}/vr_bad_hash"
+sed '1s/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' \
+  "${REL_TEST_DIR}/assets/SHA256SUMS.txt" > "${REL_TEST_DIR}/vr_bad_hash/SHA256SUMS.txt"
+SUMS_HASH_5="$(compute_sha256 "${REL_TEST_DIR}/vr_bad_hash/SHA256SUMS.txt")"
+set +e
+run_verify_release_case "${REL_TEST_DIR}/vr_bad_hash" "${SUMS_HASH_5}" "${REL_TEST_DIR}/vr_out_5" >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL (verify_release matrix 5): wrong hash in manifest should fail" >&2; exit 1; }
+
+# Matrix 6: substitution attack (manifest + archives consistently replaced, digest != RELEASE_EXPECTED_SUMS_SHA256) -> exit 1
+cp -r "${REL_TEST_DIR}/assets" "${REL_TEST_DIR}/vr_substituted"
+printf 'tampered-content\n' > "${REL_TEST_DIR}/vr_substituted/swazz-v1.3.0-darwin-arm64.tar.gz"
+(cd "${REL_TEST_DIR}/vr_substituted" && PATH="${MOCK_BIN}:${PATH}" sha256sum "${ALL_ASSETS[@]}" > SHA256SUMS.txt)
+set +e
+run_verify_release_case "${REL_TEST_DIR}/vr_substituted" "${VALID_SUMS_SHA256}" "${REL_TEST_DIR}/vr_out_6" >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL (verify_release matrix 6): substituted manifest+archives with mismatched digest should fail" >&2; exit 1; }
+
+# Matrix 7: valid manifest with all 9 files and matching RELEASE_EXPECTED_SUMS_SHA256 -> exit 0
+VR_OUT_VALID="${REL_TEST_DIR}/vr_out_valid"
+run_verify_release_case "${REL_TEST_DIR}/assets" "${VALID_SUMS_SHA256}" "${VR_OUT_VALID}"
+grep -qFx "sha256sums_sha256=${VALID_SUMS_SHA256}" "${VR_OUT_VALID}" || {
+  echo "FAIL (verify_release matrix 7): expected sha256sums_sha256=${VALID_SUMS_SHA256} in GITHUB_OUTPUT" >&2
+  exit 1
+}
 
 # 5b-5e. Behavioral tests on extracted Create signed commit and open Homebrew PR
 REMOTE_REPO="${TMP_ROOT}/remote.git"
