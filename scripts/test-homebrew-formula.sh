@@ -163,56 +163,308 @@ if grep -qF 'git push --force-with-lease' "${RELEASE_YML}"; then
   exit 1
 fi
 
-# 5. Behavioral tests: --no-renames catches file renames into Formula/swazz.rb,
-#    and HEAD OID verification rejects mid-flight HEAD changes
-REPO_SIM="${TMP_ROOT}/repo_sim"
-mkdir -p "${REPO_SIM}/Formula"
-git -C "${REPO_SIM}" init -q -b master
-git -C "${REPO_SIM}" config user.name "Test"
-git -C "${REPO_SIM}" config user.email "test@example.com"
-echo "keep" > "${REPO_SIM}/other.txt"
-echo "old" > "${REPO_SIM}/Formula/swazz.rb"
-git -C "${REPO_SIM}" add other.txt Formula/swazz.rb
-git -C "${REPO_SIM}" commit -q --no-gpg-sign -m "base"
-BASE_OID="$(git -C "${REPO_SIM}" rev-parse HEAD)"
+# 5. Behavioral tests executing extracted release.yml workflow steps with mock gh & git
+STEP_CHECK_RELEASE="${TMP_ROOT}/step_check_release.sh"
+STEP_GEN_FORMULA="${TMP_ROOT}/step_gen_formula.sh"
+STEP_OPEN_PR="${TMP_ROOT}/step_open_pr.sh"
 
-# 5a. Rename other.txt -> Formula/swazz.rb must be rejected by --no-renames check
-git -C "${REPO_SIM}" checkout -q -b rename-attack
-git -C "${REPO_SIM}" mv -f other.txt Formula/swazz.rb
-git -C "${REPO_SIM}" commit -q --no-gpg-sign -m "rename attack"
-RENAME_OID="$(git -C "${REPO_SIM}" rev-parse HEAD)"
-CHANGED_RENAME="$(git -C "${REPO_SIM}" diff --no-renames --name-only "${BASE_OID}..${RENAME_OID}")"
-if [ -z "${CHANGED_RENAME}" ] || [ "${CHANGED_RENAME}" = "Formula/swazz.rb" ]; then
-  echo "FAIL: --no-renames diff should detect deleted/renamed other.txt (got '${CHANGED_RENAME}')" >&2
-  exit 1
+ruby -ryaml -e '
+  wf = YAML.load_file(ARGV[0])
+  rb_steps = wf.fetch("jobs").fetch("release-binaries").fetch("steps")
+  uh_steps = wf.fetch("jobs").fetch("update-homebrew-formula").fetch("steps")
+  File.write(ARGV[1], rb_steps.find { |s| s["name"] == "Check existing release completeness" }.fetch("run"))
+  File.write(ARGV[2], uh_steps.find { |s| s["name"] == "Generate Formula/swazz.rb from verified SHA256SUMS.txt" }.fetch("run"))
+  File.write(ARGV[3], uh_steps.find { |s| s["name"] == "Create signed commit and open Homebrew PR" }.fetch("run"))
+' "${RELEASE_YML}" "${STEP_CHECK_RELEASE}" "${STEP_GEN_FORMULA}" "${STEP_OPEN_PR}"
+
+MOCK_BIN="${TMP_ROOT}/mock_bin"
+mkdir -p "${MOCK_BIN}"
+
+if ! command -v sha256sum >/dev/null 2>&1; then
+  cat > "${MOCK_BIN}/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+exec shasum -a 256 "$@"
+EOF
+  chmod +x "${MOCK_BIN}/sha256sum"
 fi
 
-# 5b. Modifying only Formula/swazz.rb must be accepted
-git -C "${REPO_SIM}" checkout -q -b valid-update "${BASE_OID}"
-echo "new" > "${REPO_SIM}/Formula/swazz.rb"
-git -C "${REPO_SIM}" add Formula/swazz.rb
-git -C "${REPO_SIM}" commit -q --no-gpg-sign -m "valid update"
-VALID_OID="$(git -C "${REPO_SIM}" rev-parse HEAD)"
-CHANGED_VALID="$(git -C "${REPO_SIM}" diff --no-renames --name-only "${BASE_OID}..${VALID_OID}")"
-if [ "${CHANGED_VALID}" != "Formula/swazz.rb" ]; then
-  echo "FAIL: valid Formula/swazz.rb update diff mismatch (got '${CHANGED_VALID}')" >&2
-  exit 1
-fi
+cat > "${MOCK_BIN}/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cmd="${1:-}"
+sub="${2:-}"
+shift 2 || true
 
-# 5c. HEAD OID mismatch between check and PR creation must fail
+case "${cmd}:${sub}" in
+  release:view)
+    cat "${MOCK_GH_RELEASE_JSON}"
+    ;;
+  release:download)
+    dir=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --dir) dir="$2"; shift 2 ;;
+        --repo|--pattern) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    cp -f "${MOCK_GH_ASSETS_DIR}/"* "${dir}/"
+    ;;
+  api:graphql)
+    cat >/dev/null
+    printf '{"data":{"createCommitOnBranch":{"commit":{"oid":"%s","signature":{"isValid":true}}}}}\n' "${MOCK_GQL_COMMIT_OID}"
+    ;;
+  api:*)
+    endpoint="${sub}"
+    method="GET"
+    for arg in "$@"; do
+      if [ "${arg}" = "POST" ]; then method="POST"; fi
+    done
+    if [[ "${endpoint}" == *"/git/ref/heads/"* ]]; then
+      if [ "${MOCK_REF_CALL_COUNT_FILE:-}" != "" ]; then
+        c=0
+        [ -f "${MOCK_REF_CALL_COUNT_FILE}" ] && c="$(cat "${MOCK_REF_CALL_COUNT_FILE}")"
+        c=$((c + 1))
+        printf '%s' "${c}" > "${MOCK_REF_CALL_COUNT_FILE}"
+        if [ "${c}" -ge 2 ] && [ -n "${MOCK_REF_SECOND_OID:-}" ]; then
+          if [[ " $* " == *" --jq "* ]]; then
+            printf '%s\n' "${MOCK_REF_SECOND_OID}"
+          else
+            printf '{"object":{"sha":"%s"}}\n' "${MOCK_REF_SECOND_OID}"
+          fi
+          exit 0
+        fi
+      fi
+      if [ "${MOCK_REF_EXISTS:-false}" = "true" ]; then
+        if [[ " $* " == *" --jq "* ]]; then
+          printf '%s\n' "${MOCK_REF_OID}"
+        else
+          printf '{"object":{"sha":"%s"}}\n' "${MOCK_REF_OID}"
+        fi
+      else
+        echo "gh: Not Found (HTTP 404)" >&2
+        exit 1
+      fi
+    elif [[ "${endpoint}" == *"/commits/"* ]]; then
+      if [[ " $* " == *" --jq "* ]]; then
+        printf '%s\n' "${MOCK_COMMIT_VERIFIED:-true}"
+      else
+        printf '{"commit":{"verification":{"verified":%s}}}\n' "${MOCK_COMMIT_VERIFIED:-true}"
+      fi
+    elif [[ "${endpoint}" == *"/contents/Formula/swazz.rb"* ]]; then
+      printf '%s\n' "${MOCK_REMOTE_BLOB_SHA:-}"
+    elif [ "${method}" = "POST" ] && [[ "${endpoint}" == *"/git/refs" ]]; then
+      printf '{"ref":"refs/heads/chore/homebrew-1.3.0"}\n'
+    fi
+    ;;
+  pr:list)
+    printf '%s\n' "${MOCK_PR_LIST_JSON:-[]}"
+    ;;
+  pr:create)
+    printf 'https://github.com/SecH0us3/swazz/pull/9999\n'
+    ;;
+  pr:view)
+    printf '%s\n' "${MOCK_PR_VIEW_OID}"
+    ;;
+  *)
+    echo "Unexpected mock gh call: ${cmd} ${sub} $*" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod +x "${MOCK_BIN}/gh"
+
+# 5a. Partial & divergent release tests on extracted Check existing release completeness
+REL_TEST_DIR="${TMP_ROOT}/rel_test"
+mkdir -p "${REL_TEST_DIR}/assets"
+REL_TAG="v1.3.0"
+ALL_ASSETS=(
+  "swazz-${REL_TAG}-darwin-arm64.tar.gz"
+  "swazz-${REL_TAG}-darwin-amd64.tar.gz"
+  "swazz-${REL_TAG}-linux-amd64.tar.gz"
+  "swazz-${REL_TAG}-linux-arm64.tar.gz"
+  "swazz-engine-linux-amd64"
+  "swazz-engine-linux-arm64"
+  "swazz-engine-darwin-amd64"
+  "swazz-engine-darwin-arm64"
+  "swazz-engine-windows-amd64.exe"
+)
+for f in "${ALL_ASSETS[@]}"; do
+  printf 'content-%s\n' "${f}" > "${REL_TEST_DIR}/assets/${f}"
+done
+(cd "${REL_TEST_DIR}/assets" && PATH="${MOCK_BIN}:${PATH}" sha256sum "${ALL_ASSETS[@]}" > SHA256SUMS.txt)
+
+# Partial 1: archive exists without SHA256SUMS.txt -> exit 1
+printf '{"assets":[{"name":"swazz-v1.3.0-darwin-arm64.tar.gz"}]}\n' > "${REL_TEST_DIR}/partial1.json"
 set +e
 (
-  set -euo pipefail
-  FINAL_HEAD_OID="${VALID_OID}"
-  CURRENT_OID="${RENAME_OID}"
-  [ "${CURRENT_OID}" = "${FINAL_HEAD_OID}" ]
+  cd "${TMP_ROOT}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  RELEASE_TAG="v1.3.0" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  MOCK_GH_RELEASE_JSON="${REL_TEST_DIR}/partial1.json" \
+  bash "${STEP_CHECK_RELEASE}"
 ) >/dev/null 2>&1
-OID_MISMATCH_RC=$?
+RC=$?
 set -e
-if [ "${OID_MISMATCH_RC}" -eq 0 ]; then
-  echo "FAIL: HEAD OID mismatch guard did not fail" >&2
-  exit 1
-fi
+[ "${RC}" -ne 0 ] || { echo "FAIL: partial release (archive without SHA256SUMS.txt) should fail" >&2; exit 1; }
+
+# Partial 2: SHA256SUMS.txt exists without an archive -> exit 1
+printf '{"assets":[{"name":"SHA256SUMS.txt"},{"name":"swazz-v1.3.0-darwin-arm64.tar.gz"}]}\n' > "${REL_TEST_DIR}/partial2.json"
+set +e
+(
+  cd "${TMP_ROOT}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  RELEASE_TAG="v1.3.0" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  MOCK_GH_RELEASE_JSON="${REL_TEST_DIR}/partial2.json" \
+  bash "${STEP_CHECK_RELEASE}"
+) >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL: partial release (SHA256SUMS.txt without all archives) should fail" >&2; exit 1; }
+
+# Divergent assets: all 10 assets present, but one archive mismatches SHA256SUMS.txt -> exit 1
+ruby -rjson -e '
+  names = ARGV + ["SHA256SUMS.txt"]
+  puts JSON.generate({ "assets" => names.map { |n| { "name" => n } } })
+' "${ALL_ASSETS[@]}" > "${REL_TEST_DIR}/complete.json"
+cp -r "${REL_TEST_DIR}/assets" "${REL_TEST_DIR}/divergent_assets"
+printf 'corrupted\n' > "${REL_TEST_DIR}/divergent_assets/swazz-v1.3.0-linux-arm64.tar.gz"
+
+set +e
+(
+  cd "${TMP_ROOT}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  RELEASE_TAG="v1.3.0" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  MOCK_GH_RELEASE_JSON="${REL_TEST_DIR}/complete.json" \
+  MOCK_GH_ASSETS_DIR="${REL_TEST_DIR}/divergent_assets" \
+  bash "${STEP_CHECK_RELEASE}"
+) >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL: divergent assets before publish should fail" >&2; exit 1; }
+
+# Divergent assets before formula generation -> exit 1
+DIVERGENT_SUMS_HASH="$(compute_sha256 "${REL_TEST_DIR}/divergent_assets/SHA256SUMS.txt")"
+set +e
+(
+  cd "${TMP_ROOT}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  VERSION_TAG="v1.3.0" \
+  EXPECTED_SUMS_SHA256="${DIVERGENT_SUMS_HASH}" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  MOCK_GH_ASSETS_DIR="${REL_TEST_DIR}/divergent_assets" \
+  bash "${STEP_GEN_FORMULA}"
+) >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL: divergent assets before formula generation should fail" >&2; exit 1; }
+
+# 5b-5e. Behavioral tests on extracted Create signed commit and open Homebrew PR
+REMOTE_REPO="${TMP_ROOT}/remote.git"
+WORK_REPO="${TMP_ROOT}/work_repo"
+git init -q --bare "${REMOTE_REPO}"
+git clone -q "${REMOTE_REPO}" "${WORK_REPO}"
+git -C "${WORK_REPO}" config user.name "Test"
+git -C "${WORK_REPO}" config user.email "test@example.com"
+mkdir -p "${WORK_REPO}/Formula"
+echo "keep" > "${WORK_REPO}/other.txt"
+echo "old" > "${WORK_REPO}/Formula/swazz.rb"
+git -C "${WORK_REPO}" add other.txt Formula/swazz.rb
+git -C "${WORK_REPO}" commit -q --no-gpg-sign -m "base"
+git -C "${WORK_REPO}" branch -M master
+git -C "${WORK_REPO}" push -q origin master
+BASE_OID="$(git -C "${WORK_REPO}" rev-parse HEAD)"
+
+# Create rename-attack branch on remote
+git -C "${WORK_REPO}" checkout -q -b chore/homebrew-1.3.0
+git -C "${WORK_REPO}" mv -f other.txt Formula/swazz.rb
+git -C "${WORK_REPO}" commit -q --no-gpg-sign -m "rename attack"
+RENAME_OID="$(git -C "${WORK_REPO}" rev-parse HEAD)"
+git -C "${WORK_REPO}" push -q origin chore/homebrew-1.3.0
+
+# Create valid-update branch on remote under a temp ref then point chore/homebrew-1.3.0 when needed
+git -C "${WORK_REPO}" checkout -q master
+
+# 5b: Rename attack on existing branch -> exit 1
+echo "updated" > "${WORK_REPO}/Formula/swazz.rb"
+set +e
+(
+  cd "${WORK_REPO}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  VERSION_TAG="v1.3.0" \
+  MOCK_REF_EXISTS="true" \
+  MOCK_REF_OID="${RENAME_OID}" \
+  MOCK_COMMIT_VERIFIED="true" \
+  bash "${STEP_OPEN_PR}"
+) >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL: rename attack branch should be rejected" >&2; exit 1; }
+
+# 5c: HEAD OID mismatch before gh pr create -> exit 1
+COUNT_FILE="${TMP_ROOT}/ref_calls"
+rm -f "${COUNT_FILE}"
+set +e
+(
+  cd "${WORK_REPO}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  VERSION_TAG="v1.3.0" \
+  MOCK_REF_EXISTS="false" \
+  MOCK_GQL_COMMIT_OID="${BASE_OID}" \
+  MOCK_REF_CALL_COUNT_FILE="${COUNT_FILE}" \
+  MOCK_REF_SECOND_OID="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" \
+  bash "${STEP_OPEN_PR}"
+) >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL: HEAD OID mismatch before gh pr create should fail" >&2; exit 1; }
+
+# 5d: headRefOid mismatch after gh pr create -> exit 1
+rm -f "${COUNT_FILE}"
+set +e
+(
+  cd "${WORK_REPO}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  VERSION_TAG="v1.3.0" \
+  MOCK_REF_EXISTS="false" \
+  MOCK_GQL_COMMIT_OID="${BASE_OID}" \
+  MOCK_REF_CALL_COUNT_FILE="${COUNT_FILE}" \
+  MOCK_REF_SECOND_OID="${BASE_OID}" \
+  MOCK_PR_VIEW_OID="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" \
+  bash "${STEP_OPEN_PR}"
+) >/dev/null 2>&1
+RC=$?
+set -e
+[ "${RC}" -ne 0 ] || { echo "FAIL: headRefOid mismatch after gh pr create should fail" >&2; exit 1; }
+
+# 5e: Valid scenario with matching FINAL_HEAD_OID before & after gh pr create -> exit 0
+rm -f "${COUNT_FILE}"
+(
+  cd "${WORK_REPO}"
+  PATH="${MOCK_BIN}:${PATH}" \
+  GH_TOKEN="dummy" \
+  GITHUB_REPOSITORY="SecH0us3/swazz" \
+  VERSION_TAG="v1.3.0" \
+  MOCK_REF_EXISTS="false" \
+  MOCK_GQL_COMMIT_OID="${BASE_OID}" \
+  MOCK_REF_CALL_COUNT_FILE="${COUNT_FILE}" \
+  MOCK_REF_SECOND_OID="${BASE_OID}" \
+  MOCK_PR_VIEW_OID="${BASE_OID}" \
+  bash "${STEP_OPEN_PR}"
+)
 
 # 6. If Formula/swazz.rb exists in repo root, syntax-check it
 if [ -f "${ROOT_DIR}/Formula/swazz.rb" ]; then
