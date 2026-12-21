@@ -101,7 +101,7 @@ See [DOCKER.md](https://github.com/SecH0us3/swazz/blob/master/DOCKER.md) for con
 
 ### Homebrew (macOS & Linux) {#homebrew-macos--linux}
 
-On macOS (Apple Silicon / Intel) and Linux (`amd64` / `arm64`), you can install `swazz-engine` (and the `swazz` symlink) via Homebrew starting from `v1.3.0`:
+On macOS (Apple Silicon / Intel) and Linux (`amd64` / `arm64`), you can install `swazz-engine` (and the `swazz` symlink) via Homebrew once the initial release PR for `v1.3.0` is merged into `master`:
 
 ```bash
 brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
@@ -113,6 +113,8 @@ To upgrade to a newer release:
 ```bash
 brew upgrade swazz
 ```
+
+> **Note:** Each stable release tag (`vX.Y.Z`) opens a pull request to update `Formula/swazz.rb` (or outputs a manual compare link if workflow PR creation is disabled) rather than pushing directly to `master`. Pull requests created by `GITHUB_TOKEN` require maintainer workflow approval (`Approve workflows to run`) and manual merge.
 
 ### CLI Mode (Backend Only)
 

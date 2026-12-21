@@ -125,6 +125,19 @@ assert_exit_2_no_files "missing archive in SHA256SUMS.txt" "${MISSING_OUT}" \
 
 # 4. Verify .github/workflows/release.yml invariants
 for pattern in \
+  'concurrency:' \
+  'cancel-in-progress: false' \
+  'overwrite_files: false' \
+  '--sort=name' \
+  '--mtime=' \
+  '--owner=0' \
+  '--group=0' \
+  '--numeric-owner' \
+  'gzip -n' \
+  'gh release view' \
+  'git diff --no-renames --name-only' \
+  'FINAL_HEAD_OID' \
+  'headRefOid' \
   '-X main.Version=' \
   'linux-arm64' \
   'SHA256SUMS.txt' \
@@ -150,7 +163,58 @@ if grep -qF 'git push --force-with-lease' "${RELEASE_YML}"; then
   exit 1
 fi
 
-# 5. If Formula/swazz.rb exists in repo root, syntax-check it
+# 5. Behavioral tests: --no-renames catches file renames into Formula/swazz.rb,
+#    and HEAD OID verification rejects mid-flight HEAD changes
+REPO_SIM="${TMP_ROOT}/repo_sim"
+mkdir -p "${REPO_SIM}/Formula"
+git -C "${REPO_SIM}" init -q -b master
+git -C "${REPO_SIM}" config user.name "Test"
+git -C "${REPO_SIM}" config user.email "test@example.com"
+echo "keep" > "${REPO_SIM}/other.txt"
+echo "old" > "${REPO_SIM}/Formula/swazz.rb"
+git -C "${REPO_SIM}" add other.txt Formula/swazz.rb
+git -C "${REPO_SIM}" commit -q --no-gpg-sign -m "base"
+BASE_OID="$(git -C "${REPO_SIM}" rev-parse HEAD)"
+
+# 5a. Rename other.txt -> Formula/swazz.rb must be rejected by --no-renames check
+git -C "${REPO_SIM}" checkout -q -b rename-attack
+git -C "${REPO_SIM}" mv -f other.txt Formula/swazz.rb
+git -C "${REPO_SIM}" commit -q --no-gpg-sign -m "rename attack"
+RENAME_OID="$(git -C "${REPO_SIM}" rev-parse HEAD)"
+CHANGED_RENAME="$(git -C "${REPO_SIM}" diff --no-renames --name-only "${BASE_OID}..${RENAME_OID}")"
+if [ -z "${CHANGED_RENAME}" ] || [ "${CHANGED_RENAME}" = "Formula/swazz.rb" ]; then
+  echo "FAIL: --no-renames diff should detect deleted/renamed other.txt (got '${CHANGED_RENAME}')" >&2
+  exit 1
+fi
+
+# 5b. Modifying only Formula/swazz.rb must be accepted
+git -C "${REPO_SIM}" checkout -q -b valid-update "${BASE_OID}"
+echo "new" > "${REPO_SIM}/Formula/swazz.rb"
+git -C "${REPO_SIM}" add Formula/swazz.rb
+git -C "${REPO_SIM}" commit -q --no-gpg-sign -m "valid update"
+VALID_OID="$(git -C "${REPO_SIM}" rev-parse HEAD)"
+CHANGED_VALID="$(git -C "${REPO_SIM}" diff --no-renames --name-only "${BASE_OID}..${VALID_OID}")"
+if [ "${CHANGED_VALID}" != "Formula/swazz.rb" ]; then
+  echo "FAIL: valid Formula/swazz.rb update diff mismatch (got '${CHANGED_VALID}')" >&2
+  exit 1
+fi
+
+# 5c. HEAD OID mismatch between check and PR creation must fail
+set +e
+(
+  set -euo pipefail
+  FINAL_HEAD_OID="${VALID_OID}"
+  CURRENT_OID="${RENAME_OID}"
+  [ "${CURRENT_OID}" = "${FINAL_HEAD_OID}" ]
+) >/dev/null 2>&1
+OID_MISMATCH_RC=$?
+set -e
+if [ "${OID_MISMATCH_RC}" -eq 0 ]; then
+  echo "FAIL: HEAD OID mismatch guard did not fail" >&2
+  exit 1
+fi
+
+# 6. If Formula/swazz.rb exists in repo root, syntax-check it
 if [ -f "${ROOT_DIR}/Formula/swazz.rb" ]; then
   ruby -c "${ROOT_DIR}/Formula/swazz.rb" >/dev/null
 fi

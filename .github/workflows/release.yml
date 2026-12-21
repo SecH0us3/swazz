@@ -12,6 +12,10 @@ permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -118,6 +122,9 @@ jobs:
       - name: Package release archives and SHA256SUMS.txt
         id: package_archives
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           ROOT_DIR="$(pwd)"
@@ -126,7 +133,8 @@ jobs:
             STAGE_DIR="$(mktemp -d)"
             install -m 0755 "${DIST_DIR}/swazz-engine-${target}" "${STAGE_DIR}/swazz-engine"
             install -m 0644 "${ROOT_DIR}/LICENSE" "${STAGE_DIR}/LICENSE"
-            tar -C "${STAGE_DIR}" -czf "${DIST_DIR}/swazz-${RELEASE_TAG}-${target}.tar.gz" swazz-engine LICENSE
+            tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+              -C "${STAGE_DIR}" -cf - swazz-engine LICENSE | gzip -n > "${DIST_DIR}/swazz-${RELEASE_TAG}-${target}.tar.gz"
             rm -rf "${STAGE_DIR}"
           done
           cd "${DIST_DIR}"
@@ -141,19 +149,38 @@ jobs:
             swazz-engine-darwin-arm64 \
             swazz-engine-windows-amd64.exe > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
+
           SHA256SUMS_SHA256="$(sha256sum SHA256SUMS.txt | awk '{print $1}')"
+          REL_ERR="$(mktemp)"
+          trap 'rm -f "${REL_ERR}"' EXIT
+          if REL_JSON="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json assets 2>"${REL_ERR}")"; then
+            if printf '%s' "${REL_JSON}" | jq -e '.assets[]? | select(.name == "SHA256SUMS.txt")' >/dev/null; then
+              EXISTING_DIR="$(mktemp -d)"
+              gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern 'SHA256SUMS.txt' --dir "${EXISTING_DIR}"
+              SHA256SUMS_SHA256="$(sha256sum "${EXISTING_DIR}/SHA256SUMS.txt" | awk '{print $1}')"
+              rm -rf "${EXISTING_DIR}"
+              echo "Using already-published SHA256SUMS.txt from release ${RELEASE_TAG} (${SHA256SUMS_SHA256})."
+            fi
+          else
+            if ! grep -qiE 'release not found|not found|404' "${REL_ERR}"; then
+              cat "${REL_ERR}" >&2
+              exit 1
+            fi
+          fi
           echo "sha256sums_sha256=${SHA256SUMS_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Lowercase repository name
         run: |
-          echo "REPO_LC=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
+          echo "REPO_LC=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Calculate Docker Tag
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.ref_name }}" = "master" ]; then
-            echo "DOCKER_TAG=sha-$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+          if [ "${GITHUB_REF_NAME}" = "master" ]; then
+            echo "DOCKER_TAG=sha-$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           else
-            echo "DOCKER_TAG=${{ github.ref_name }}" >> $GITHUB_ENV
+            echo "DOCKER_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
           fi
 
       - name: Create Release
@@ -162,6 +189,7 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ github.ref_name == 'master' && format('Commit {0}', github.sha) || github.ref_name }}
+          overwrite_files: false
           body: |
             ### Homebrew (macOS & Linux)
             ```bash
@@ -271,10 +299,20 @@ jobs:
               echo "::error::Existing branch ${BRANCH} HEAD commit ${EXPECTED_HEAD_OID} is not signed/verified."
               exit 1
             fi
-            COMPARE_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_SHA}...${EXPECTED_HEAD_OID}")"
-            NON_FORMULA="$(printf '%s' "${COMPARE_JSON}" | jq -r '[.files[]? | select(.filename != "Formula/swazz.rb") | .filename] | length')"
-            if [ "${NON_FORMULA}" != "0" ]; then
-              echo "::error::Existing branch ${BRANCH} modifies files other than Formula/swazz.rb."
+            AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)"
+            git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags origin "refs/heads/${BRANCH}"
+            FETCHED_OID="$(git rev-parse FETCH_HEAD)"
+            if [ "${FETCHED_OID}" != "${EXPECTED_HEAD_OID}" ]; then
+              echo "::error::Fetched OID ${FETCHED_OID} does not match expected ${EXPECTED_HEAD_OID}."
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "${BASE_SHA}" FETCH_HEAD; then
+              echo "::error::Existing branch ${BRANCH} (${EXPECTED_HEAD_OID}) is not descended from master (${BASE_SHA})."
+              exit 1
+            fi
+            CHANGED_FILES="$(git diff --no-renames --name-only "${BASE_SHA}..${EXPECTED_HEAD_OID}")"
+            if [ -n "${CHANGED_FILES}" ] && [ "${CHANGED_FILES}" != "Formula/swazz.rb" ]; then
+              echo "::error::Existing branch ${BRANCH} modifies files other than Formula/swazz.rb: ${CHANGED_FILES}"
               exit 1
             fi
             LOCAL_BLOB_SHA="$(git hash-object Formula/swazz.rb)"
@@ -324,10 +362,31 @@ jobs:
               echo "::error::Failed to create signed commit via GraphQL: ${RESP}"
               exit 1
             fi
+            FINAL_HEAD_OID="${COMMIT_OID}"
+          else
+            FINAL_HEAD_OID="${EXPECTED_HEAD_OID}"
           fi
 
-          EXISTING_PR="$(gh pr list --repo "${GITHUB_REPOSITORY}" --base master --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
-          if [ -z "${EXISTING_PR}" ]; then
+          CURRENT_OID="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --jq '.object.sha')"
+          if [ "${CURRENT_OID}" != "${FINAL_HEAD_OID}" ]; then
+            echo "::error::Branch ${BRANCH} HEAD changed unexpectedly (${CURRENT_OID} != ${FINAL_HEAD_OID})."
+            exit 1
+          fi
+          CURRENT_VERIFIED="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${FINAL_HEAD_OID}" --jq '.commit.verification.verified // false')"
+          if [ "${CURRENT_VERIFIED}" != "true" ]; then
+            echo "::error::Branch ${BRANCH} HEAD commit ${FINAL_HEAD_OID} is not signed/verified."
+            exit 1
+          fi
+
+          EXISTING_PR_JSON="$(gh pr list --repo "${GITHUB_REPOSITORY}" --base master --head "${BRANCH}" --state open --json number,headRefOid)"
+          EXISTING_PR="$(printf '%s' "${EXISTING_PR_JSON}" | jq -r '.[0].number // empty')"
+          if [ -n "${EXISTING_PR}" ]; then
+            PR_HEAD_OID="$(printf '%s' "${EXISTING_PR_JSON}" | jq -r '.[0].headRefOid // empty')"
+            if [ "${PR_HEAD_OID}" != "${FINAL_HEAD_OID}" ]; then
+              echo "::error::Existing PR #${EXISTING_PR} headRefOid (${PR_HEAD_OID}) does not match expected ${FINAL_HEAD_OID}."
+              exit 1
+            fi
+          else
             PR_ERR="$(mktemp)"
             if ! gh pr create \
               --repo "${GITHUB_REPOSITORY}" \
@@ -396,13 +455,16 @@ jobs:
           echo "REPO_LC=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
 
       - name: Calculate Docker Tag
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: |
-          if [ "${{ github.ref_name }}" = "master" ]; then
-            echo "DOCKER_TAG=sha-$(git rev-parse --short HEAD)" >> $GITHUB_ENV
-            echo "DATE_TAG=$(date +'%Y-%m-%d')-${{ github.run_number }}" >> $GITHUB_ENV
+          if [ "${GITHUB_REF_NAME}" = "master" ]; then
+            echo "DOCKER_TAG=sha-$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+            echo "DATE_TAG=$(date +'%Y-%m-%d')-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
           else
-            echo "DOCKER_TAG=${{ github.ref_name }}" >> $GITHUB_ENV
-            echo "DATE_TAG=${{ github.ref_name }}" >> $GITHUB_ENV
+            echo "DOCKER_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+            echo "DATE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
           fi
 
       - name: Login to GitHub Container Registry

@@ -88,7 +88,7 @@ This installs `swazz-engine` and creates a `swazz` symlink. To update to a newer
 ```bash
 brew upgrade swazz
 ```
-> **Note:** `Formula/swazz.rb` is automatically updated on `master` for each stable release tag starting with `v1.3.0`.
+> **Note:** The release workflow does not push directly to `master`. On each stable release tag (`vX.Y.Z`, starting with `v1.3.0`), it opens a pull request updating `Formula/swazz.rb` (or prints a manual compare link in the job summary if workflow PR creation is disabled); PRs created with `GITHUB_TOKEN` require maintainer approval (`Approve workflows to run`) and manual merge before the updated formula becomes available on `master`.
 
 ### Download Binary
 Every push to `master` that changes the engine (`packages/container/`) or the workflows publishes a release (`rev-<commit-sha>`); version tags publish one too on the [Releases](https://github.com/SecH0us3/swazz/releases) page with these assets: `swazz-engine-linux-amd64`, `swazz-engine-linux-arm64`, `swazz-engine-darwin-amd64`, `swazz-engine-darwin-arm64`, `swazz-engine-windows-amd64.exe`, `.tar.gz` archives, and `SHA256SUMS.txt`. Rename the file to `swazz-engine` and make it executable:
