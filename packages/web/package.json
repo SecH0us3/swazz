@@ -35,7 +35,7 @@
         "fake-indexeddb": "^6.2.9",
         "jsdom": "^31.3.0",
         "typescript": "^7.0.2",
-        "vite": "^8.4.4",
+        "vite": "^8.4.5",
         "vitest": "^5.0.5"
     }
 }
