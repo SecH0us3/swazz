@@ -24,7 +24,7 @@
     "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@vitest/coverage-istanbul": "^4.1.12",
     "concurrently": "^10.1.0",
     "wrangler": "4.173.1"
