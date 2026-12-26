@@ -28,6 +28,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -285,6 +286,22 @@ func New(config *swagger.Config, client *http.Client, gates ...license.Gate) *Ru
 		client = &clonedClient
 	}
 	client.Transport = security.WrapWithSSRFProtection(client.Transport, config.Security.AllowPrivateIPs)
+	if !config.Security.AllowPrivateIPs {
+		if transport, ok := client.Transport.(*http.Transport); ok && transport.Proxy != nil {
+			baseProxy := transport.Proxy
+			envProxyTargets := &publicTargets{}
+			transport.Proxy = func(req *http.Request) (*url.URL, error) {
+				proxyURL, err := baseProxy(req)
+				if err != nil || proxyURL == nil {
+					return proxyURL, err
+				}
+				if err := envProxyTargets.check(req, proxyURL); err != nil {
+					return nil, err
+				}
+				return proxyURL, nil
+			}
+		}
+	}
 
 	var gate license.Gate = license.NewCommunityGate()
 	if len(gates) > 0 && gates[0] != nil {

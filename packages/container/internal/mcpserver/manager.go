@@ -809,6 +809,11 @@ func validateMCPConfigURLs(req ScanStartRequest, cliCfg *config.CliConfig) error
 			}
 		}
 	}
+	if cliCfg.MCPServer != nil && cliCfg.MCPServer.URL != "" {
+		if err := validateMCPURL(cliCfg.MCPServer.URL, "mcp_server.url"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

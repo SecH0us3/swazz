@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -362,4 +363,180 @@ func TestProxyClient_CloseDuringFirstUse(t *testing.T) {
 	}()
 	r.Close()
 	<-done
+}
+
+func TestEnvProxy_BlocksPrivateTargetsWhenSSRFEnabled(t *testing.T) {
+	proxy := newFakeProxy(t)
+	var dialed atomic.Int32
+
+	// Point the transport proxy at a public IP so the dial guard allows the proxy itself,
+	// and route dials to our local fakeProxy to prove envProxyTargets.check blocks
+	// private targets before any proxy connection is attempted.
+	proxyURL, err := url.Parse("http://93.184.216.34:3128")
+	require.NoError(t, err)
+
+	customClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				dialed.Add(1)
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, proxy.Listener.Addr().String())
+			},
+		},
+	}
+
+	r := New(&swagger.Config{
+		BaseURL:  "http://93.184.216.34",
+		Security: swagger.SecurityConfig{AllowPrivateIPs: false},
+		Settings: swagger.Settings{TimeoutMs: 5000},
+	}, customClient)
+	t.Cleanup(r.Close)
+
+	for _, target := range []string{"http://169.254.169.254/latest/meta-data", "http://127.0.0.1:8080/"} {
+		res := r.executeRequest(context.Background(), target, "", "", "GET", nil, nil, nil, swagger.ProfileRandom, nil, nil, "")
+		require.NotNil(t, res)
+		assert.Equal(t, 0, res.Status, target)
+		assert.Contains(t, res.Error, security.ErrSSRFBlocked.Error(), target)
+	}
+	assert.EqualValues(t, 0, dialed.Load(), "private targets must be blocked before dialing proxy")
+	assert.EqualValues(t, 0, proxy.requests.Load(), "nothing reached the proxy")
+
+	// Public target through the same proxy succeeds.
+	res := r.executeRequest(context.Background(), "http://93.184.216.34", "/ok", "/ok", "GET", nil, nil, nil, swagger.ProfileRandom, nil, nil, "")
+	require.NotNil(t, res)
+	require.Equal(t, 200, res.Status, res.Error)
+	assert.EqualValues(t, 1, proxy.requests.Load())
+}
+
+func TestEnvProxy_BlocksPrivateHostHeaderOnPlainHTTP(t *testing.T) {
+	proxy := newFakeProxy(t)
+	var dialed atomic.Int32
+
+	proxyURL, err := url.Parse("http://93.184.216.34:3128")
+	require.NoError(t, err)
+
+	customClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				dialed.Add(1)
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, proxy.Listener.Addr().String())
+			},
+		},
+	}
+
+	r := New(&swagger.Config{
+		BaseURL:  "http://93.184.216.34",
+		Security: swagger.SecurityConfig{AllowPrivateIPs: false},
+		Settings: swagger.Settings{TimeoutMs: 5000},
+	}, customClient)
+	t.Cleanup(r.Close)
+
+	res := r.executeRequest(context.Background(), "http://93.184.216.34", "/items", "/items", "GET", map[string]string{"Host": "127.0.0.1"}, nil, nil, swagger.ProfileRandom, nil, nil, "")
+	require.NotNil(t, res)
+	assert.Equal(t, 0, res.Status)
+	assert.Contains(t, res.Error, security.ErrSSRFBlocked.Error())
+	assert.EqualValues(t, 0, dialed.Load())
+	assert.EqualValues(t, 0, proxy.requests.Load())
+}
+
+func TestEnvProxy_AllowsPrivateTargetsWhenAllowed(t *testing.T) {
+	proxy := newFakeProxy(t)
+	proxyURL, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+
+	customClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+		},
+	}
+
+	r := New(&swagger.Config{
+		BaseURL:  "http://127.0.0.1:8080",
+		Security: swagger.SecurityConfig{AllowPrivateIPs: true},
+		Settings: swagger.Settings{TimeoutMs: 5000},
+	}, customClient)
+	t.Cleanup(r.Close)
+
+	res := r.executeRequest(context.Background(), "http://127.0.0.1:8080", "/items", "/items", "GET", nil, nil, nil, swagger.ProfileRandom, nil, nil, "")
+	require.NotNil(t, res)
+	require.Equal(t, 200, res.Status, res.Error)
+	assert.EqualValues(t, 1, proxy.requests.Load())
+}
+
+func TestDirectConnection_StillBlockedWithoutEnvProxy(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
+
+	r := New(&swagger.Config{
+		BaseURL:  srv.URL,
+		Security: swagger.SecurityConfig{AllowPrivateIPs: false},
+		Settings: swagger.Settings{TimeoutMs: 5000},
+	}, nil)
+	t.Cleanup(r.Close)
+
+	res := r.executeRequest(context.Background(), srv.URL, "/items", "/items", "GET", nil, nil, nil, swagger.ProfileRandom, nil, nil, "")
+	require.NotNil(t, res)
+	assert.Equal(t, 0, res.Status)
+	assert.Contains(t, res.Error, security.ErrSSRFBlocked.Error())
+	assert.EqualValues(t, 0, hits.Load())
+}
+
+func TestPublicTargets_NonStandardIPv4Rejected(t *testing.T) {
+	var p publicTargets
+	for _, host := range []string{"0177.0.0.1", "0x7f.1", "2130706433", "127.1", "0177.0.0.1."} {
+		err := p.checkHost(context.Background(), host)
+		require.ErrorIs(t, err, security.ErrSSRFBlocked, host)
+	}
+	assert.False(t, isNonStandardNumericIPv4("example.com"))
+	assert.False(t, isNonStandardNumericIPv4("93.184.216.34"))
+	require.NoError(t, p.checkHost(context.Background(), "93.184.216.34"))
+}
+
+func TestEnvProxy_BlocksRedirectToPrivateAddress(t *testing.T) {
+	var requests atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+	}))
+	defer proxy.Close()
+
+	proxyURL, err := url.Parse("http://93.184.216.34:3128")
+	require.NoError(t, err)
+
+	customClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, proxy.Listener.Addr().String())
+			},
+		},
+	}
+
+	r := New(&swagger.Config{
+		BaseURL:  "http://93.184.216.34",
+		Security: swagger.SecurityConfig{AllowPrivateIPs: false},
+		Settings: swagger.Settings{TimeoutMs: 5000},
+	}, customClient)
+	t.Cleanup(r.Close)
+
+	res := r.executeRequest(context.Background(), "http://93.184.216.34", "/start", "/start", "GET", nil, nil, nil, swagger.ProfileRandom, nil, nil, "")
+	require.NotNil(t, res)
+	assert.Equal(t, 0, res.Status)
+	assert.Contains(t, res.Error, security.ErrSSRFBlocked.Error())
+	assert.NotContains(t, res.Error, "trusted proxy")
+	assert.EqualValues(t, 1, requests.Load(), "redirect target must be blocked before second proxy request")
 }

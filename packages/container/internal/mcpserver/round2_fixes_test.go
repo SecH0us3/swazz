@@ -291,6 +291,39 @@ func TestManager_RejectsMalformedURLsFailClosed(t *testing.T) {
 	assert.Empty(t, runs)
 }
 
+func TestManager_RejectsMalformedMCPServerURLFailClosed(t *testing.T) {
+	store, err := OpenStore(":memory:")
+	require.NoError(t, err)
+	defer store.Close()
+
+	mgr := NewManager(store, ManagerConfig{AllowPrivateIPs: true})
+	tools := NewToolRegistry(mgr, store)
+
+	cfgPath := filepath.Join(t.TempDir(), "mcp-bad-url.json")
+	cfgBytes, err := json.Marshal(map[string]any{
+		"mcp_server": map[string]any{
+			"type": "http",
+			"url":  "http://svc:SECRET/pw@h",
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cfgPath, cfgBytes, 0600))
+
+	args, err := json.Marshal(map[string]any{"config_path": cfgPath})
+	require.NoError(t, err)
+
+	res := tools.Call(context.Background(), "swazz_scan_start", args)
+	assert.True(t, res.IsError)
+	require.NotEmpty(t, res.Content)
+	assert.Contains(t, res.Content[0].Text, "invalid URL in mcp_server.url")
+	assert.NotContains(t, res.Content[0].Text, "SECRET")
+
+	runs, total, err := store.ListRuns(context.Background(), "", 50, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 0, total)
+	assert.Empty(t, runs)
+}
+
 func TestGuidanceEndpointsExample_StartsScan(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
