@@ -210,6 +210,21 @@ Unknown keys are ignored, so a misspelled key silently falls back to its default
   - **`waf_check_endpoint`**: (String) Custom endpoint URL for the WAF analysis service. Defaults to `https://waf.secmy.app`.
   - **`debug`**: (Boolean) Enables debug logging output. Default is `false`.
 
+## Local MCP Server for AI Assistants (`swazz-engine mcp`) {#local-mcp}
+
+`swazz-engine mcp` runs a **free, offline-capable** stdio Model Context Protocol (MCP) server inside the Go CLI binary, backed by local SQLite (`~/.swazz/mcp-runs.db`). It requires no Swazz account or API key and exposes 10 progressive-disclosure tools so AI coding assistants can launch scans, triage findings, and diff runs without flooding their context window.
+
+```bash
+# Auto-detect installed AI clients (use --allow-private-ips for localhost / LAN targets)
+swazz-engine mcp install --allow-private-ips
+
+# Inspect registration status or remove the entry
+swazz-engine mcp status
+swazz-engine mcp uninstall --client claude-code
+```
+
+Supported `--client` targets: `claude-code`, `claude-desktop`, `cursor`, `antigravity`, `windsurf`, `vscode`, and `codex`. See the full [Local Standalone Engine MCP guide](./mcp.md#local-engine-mcp) and [One-Command Client Setup](./mcp.md#client-install) in [`docs/mcp.md`](./mcp.md) for all flags, prompts, and security guardrails.
+
 ## Supported API formats {#spec-formats}
 
 | Format | Put in `swagger_urls` | Details |

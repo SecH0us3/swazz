@@ -7,6 +7,7 @@ import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { LandingShowcase } from './LandingShowcase.js';
+import { DOCS } from '../utils/docsLinks.js';
 
 describe('LandingShowcase Component', () => {
     beforeEach(() => {
@@ -390,5 +391,116 @@ describe('LandingShowcase Component', () => {
         await waitFor(() => {
             expect(screen.queryByText(/Scans Run/)).toBeNull();
         });
+    });
+
+    it('renders the #mcp section with install steps, prompts, all 7 client badges, and docs link', async () => {
+        render(<LandingShowcase />);
+
+        const mcpSection = document.getElementById('mcp');
+        expect(mcpSection).not.toBeNull();
+        expect(screen.getByText('Scan APIs Directly From Your AI Assistant')).toBeDefined();
+        expect(screen.getByText(/100% free \(Community Edition\)/i)).toBeDefined();
+        expect(screen.getByText(/~\/\.swazz\/mcp-runs\.db/)).toBeDefined();
+        expect(mcpSection?.textContent).toContain('swazz-engine mcp install');
+        expect(mcpSection?.textContent).toContain('swazz-engine mcp install --allow-private-ips');
+        expect(mcpSection?.textContent).toContain('disables SSRF protection for localhost, private LAN, and cloud metadata ranges');
+        expect(mcpSection?.textContent).toContain('Restart your AI client (if already running) to pick up the new MCP server.');
+        expect(mcpSection?.textContent).toContain('in Claude Desktop, pass an absolute file path instead.');
+        expect(screen.getByText(/--dry-run/)).toBeDefined();
+        expect(screen.getByText(/swazz-engine mcp status/)).toBeDefined();
+        expect(screen.getByText(/swazz-engine mcp uninstall/)).toBeDefined();
+
+        const installGuideLink = screen.getByRole('link', { name: 'Installation Guide' });
+        expect(installGuideLink).toHaveAttribute('href', DOCS.installation);
+        expect(installGuideLink).toHaveAttribute('target', '_blank');
+        expect(installGuideLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+        expect(screen.getByText(/Scan my API using \.\/openapi\.yaml and summarize critical findings\./i)).toBeDefined();
+        expect(screen.getByText(/Test POST \/api\/orders and GET \/api\/users on http:\/\/localhost:8080\./i)).toBeDefined();
+        expect(screen.getByText(/Re-run the scan and diff it against the previous run to verify my fixes\./i)).toBeDefined();
+
+        for (const client of ['Claude Code', 'Claude Desktop', 'Cursor', 'Antigravity', 'Codex CLI', 'Windsurf', 'VS Code']) {
+            expect(screen.getByText(client)).toBeDefined();
+        }
+
+        const guideLink = screen.getByRole('link', { name: /Read Full MCP Guide/i });
+        expect(guideLink).toHaveAttribute('href', DOCS.mcp);
+        expect(guideLink).toHaveAttribute('target', '_blank');
+        expect(guideLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+        const footerMcpLink = screen.getByRole('link', { name: 'MCP Guide' });
+        expect(footerMcpLink).toHaveAttribute('href', DOCS.mcp);
+        expect(footerMcpLink).toHaveAttribute('target', '_blank');
+        expect(footerMcpLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+        const defaultInstallCopyBtn = screen.getByRole('button', { name: 'Copy default MCP install command' });
+        fireEvent.click(defaultInstallCopyBtn);
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('swazz-engine mcp install');
+
+        const privateInstallCopyBtn = screen.getByRole('button', { name: 'Copy local-network MCP install command' });
+        fireEvent.click(privateInstallCopyBtn);
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('swazz-engine mcp install --allow-private-ips');
+
+        const copyPromptBtns = screen.getAllByRole('button', { name: 'Copy prompt' });
+        expect(copyPromptBtns.length).toBe(3);
+        fireEvent.click(copyPromptBtns[0]);
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+            'Scan my API using ./openapi.yaml and summarize critical findings.'
+        );
+    });
+
+    it('renders working Homebrew and swazz-engine commands in default CLI Quickstart tab', () => {
+        render(<LandingShowcase />);
+
+        expect(screen.getByText(/Install Native Go Scanner & Run Instant Scan/i)).toBeDefined();
+        const solutionsSection = document.getElementById('solutions');
+        expect(solutionsSection?.textContent).toContain('brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz');
+        expect(solutionsSection?.textContent).toContain('swazz-engine wizard');
+        expect(solutionsSection?.textContent).toContain('swazz-engine start --config swazz.config.json');
+        expect(solutionsSection?.textContent).not.toContain('install.sh');
+        expect(solutionsSection?.textContent).not.toContain('swazz scan');
+
+        fireEvent.click(screen.getByText('Copy'));
+        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz\nswazz-engine wizard\nswazz-engine start --config swazz.config.json'
+        );
+    });
+
+    it('switches to MCP (AI Assistants) deployment tab, copies commands, and lists MCP in Community Edition pricing', () => {
+        render(<LandingShowcase />);
+
+        expect(screen.getByText(/Free Local MCP Server \(swazz-engine mcp\) & SQLite History/i)).toBeDefined();
+
+        const mcpTab = screen.getByRole('tab', { name: 'MCP (AI Assistants)' });
+        fireEvent.click(mcpTab);
+
+        expect(screen.getByText(/Connect AI Assistants via Local MCP \(Free, No API Key\)/i)).toBeDefined();
+        expect(screen.getByText('Copy')).toBeDefined();
+
+        fireEvent.click(screen.getByText('Copy'));
+        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz\nbrew install swazz\nswazz-engine mcp install\nswazz-engine mcp status'
+        );
+        expect(navigator.clipboard.writeText).not.toHaveBeenCalledWith(
+            expect.stringContaining('--allow-private-ips')
+        );
+    });
+
+    it('opens Free Local MCP Server modal from Bento card without an image element and with DOCS.mcp link', () => {
+        render(<LandingShowcase />);
+
+        const mcpCard = screen.getByRole('button', { name: /Native MCP Server \(AI Assistants\)/i });
+        fireEvent.click(mcpCard);
+
+        expect(screen.getByRole('heading', { name: 'Free Local MCP Server' })).toBeDefined();
+        const modal = document.querySelector('.feature-modal-split');
+        expect(modal).not.toBeNull();
+        expect(modal?.querySelector('img')).toBeNull();
+
+        const modalLink = modal?.querySelector('a.feature-modal-docs-link');
+        expect(modalLink).not.toBeNull();
+        expect(modalLink).toHaveAttribute('href', DOCS.mcp);
+        expect(modalLink).toHaveAttribute('target', '_blank');
+        expect(modalLink).toHaveAttribute('rel', 'noopener noreferrer');
     });
 });

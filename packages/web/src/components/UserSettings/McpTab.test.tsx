@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import React from 'react';
 import { McpTab } from './McpTab.js';
 import { useAppStore } from '../../store/appStore.js';
+import { DOCS } from '../../utils/docsLinks.js';
 
 describe('McpTab Component', () => {
     beforeEach(() => {
@@ -63,5 +64,31 @@ describe('McpTab Component', () => {
         const copyBtn = screen.getByRole('button', { name: 'Copy' });
         expect(copyBtn).toBeDisabled();
         expect(screen.getByText(/API keys are masked for security/i)).toBeTruthy();
+    });
+
+    it('renders local engine MCP block with copyable install commands and docs link', () => {
+        const writeTextMock = vi.fn();
+        Object.assign(navigator, {
+            clipboard: { writeText: writeTextMock }
+        });
+
+        render(<McpTab />);
+
+        expect(screen.getByText(/Local Engine MCP \(Free, Offline-Capable — No API Key Needed\)/i)).toBeTruthy();
+        expect(screen.getByText('swazz-engine mcp install')).toBeTruthy();
+        expect(screen.getByText('swazz-engine mcp install --allow-private-ips')).toBeTruthy();
+        expect(screen.getByText(/disables SSRF protection for localhost, private LAN, and cloud metadata ranges/i)).toBeTruthy();
+        expect(screen.getByText(/Restart your AI client \(if already running\) to pick up the new MCP server\./i)).toBeTruthy();
+
+        const docsLink = screen.getByRole('link', { name: /Read Full MCP Guide/i });
+        expect(docsLink).toHaveAttribute('href', DOCS.mcp);
+        expect(docsLink).toHaveAttribute('target', '_blank');
+        expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Copy local MCP install command' }));
+        expect(writeTextMock).toHaveBeenCalledWith('swazz-engine mcp install');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Copy local MCP install command with private IPs' }));
+        expect(writeTextMock).toHaveBeenCalledWith('swazz-engine mcp install --allow-private-ips');
     });
 });
