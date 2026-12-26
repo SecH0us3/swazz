@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Swazz Traffic Capturer",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "description": "Capture HTTP traffic and sync it directly into the Swazz API Fuzzer.",
   "permissions": [
     "storage",
