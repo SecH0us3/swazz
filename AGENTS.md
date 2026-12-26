@@ -203,9 +203,9 @@ graph TD
 
 ## 📊 Grouped Errors & Finding Categories
 Findings detected by backend analyzers are defined and grouped across three sources of truth (do not maintain a duplicate list in docs):
-- **Backend rules (`40+` `swazz/*` rule IDs)**: [`packages/container/internal/analyzer/`](file:///Users/alex/src/swazz/packages/container/internal/analyzer/)
-- **Web UI grouping & severity**: [`packages/web/src/utils/findings.ts`](file:///Users/alex/src/swazz/packages/web/src/utils/findings.ts)
-- **Report formatters**: [`packages/container/internal/output/`](file:///Users/alex/src/swazz/packages/container/internal/output/) (SARIF, JSON, HTML, JUnit, Markdown)
+- **Backend rules (`40+` `swazz/*` rule IDs)**: [`packages/container/internal/analyzer/`](packages/container/internal/analyzer/)
+- **Web UI grouping & severity**: [`packages/web/src/utils/findings.ts`](packages/web/src/utils/findings.ts)
+- **Report formatters**: [`packages/container/internal/output/`](packages/container/internal/output/) (SARIF, JSON, HTML, JUnit, Markdown)
 
 Any new analyzer rule MUST be wired in `internal/analyzer/`, mapped in `findings.ts`, and reflected in `internal/output/`.
 
