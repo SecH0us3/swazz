@@ -20,8 +20,10 @@ flowchart LR
 1. **Install Swazz CLI** via Homebrew (macOS / Linux), download a prebuilt binary from [GitHub Releases](https://github.com/SecH0us3/swazz/releases), or follow the [Installation Guide](./installation.md):
    ```bash
    brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+   brew trust --formula sech0us3/swazz/swazz
    brew install swazz
    ```
+   Homebrew requires explicit trust for third-party taps (Tap Trust) before installing formulas from them (or run `brew trust sech0us3/swazz` to trust the entire tap).
 2. **Connect your AI clients in one command** (default keeps SSRF protection enabled for public/staging APIs):
    ```bash
    # Auto-detect installed clients (user scope)

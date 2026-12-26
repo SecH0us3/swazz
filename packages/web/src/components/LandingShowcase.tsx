@@ -98,11 +98,12 @@ const MCP_CLIENTS = [
     'VS Code',
 ] as const;
 
-const CLI_QUICKSTART_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz
+const CLI_QUICKSTART_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew trust --formula sech0us3/swazz/swazz && brew install swazz
 swazz-engine wizard
 swazz-engine start --config swazz.config.json`;
 
 const MCP_INSTALL_STEP1_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+brew trust --formula sech0us3/swazz/swazz
 brew install swazz`;
 
 const MCP_INSTALL_STEP2_DEFAULT_CMD = 'swazz-engine mcp install';
@@ -110,6 +111,7 @@ const MCP_INSTALL_STEP2_DEFAULT_CMD = 'swazz-engine mcp install';
 const MCP_INSTALL_STEP2_PRIVATE_CMD = 'swazz-engine mcp install --allow-private-ips';
 
 const MCP_DEPLOY_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+brew trust --formula sech0us3/swazz/swazz
 brew install swazz
 swazz-engine mcp install
 swazz-engine mcp status`;
@@ -1149,6 +1151,9 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                             </div>
                             <pre className="code-terminal mcp-step-code"><HighlightedCode code={MCP_INSTALL_STEP1_CMD} language="bash" /></pre>
                         </div>
+                        <p className="mcp-step-note">
+                            Homebrew requires explicit Tap Trust for third-party taps before installing formulas (or run <code>brew trust sech0us3/swazz</code> to trust the entire tap).
+                        </p>
                     </article>
 
                     <article className="mcp-step-card">
