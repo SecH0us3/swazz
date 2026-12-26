@@ -4,7 +4,7 @@ go 1.26.10
 
 require (
 	github.com/bufbuild/protocompile v0.14.1
-	github.com/chromedp/cdproto v0.161.8
+	github.com/chromedp/cdproto v0.162.5
 	github.com/chromedp/chromedp v0.24.8
 	github.com/google/uuid v1.6.0
 	github.com/manifoldco/promptui v0.9.0
