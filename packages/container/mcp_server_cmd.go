@@ -64,8 +64,17 @@ func printMCPHelp(w io.Writer) {
 	fmt.Fprintln(w, "  swazz-engine mcp status [flags]        Show swazz MCP registration status")
 	fmt.Fprintln(w, "  swazz-engine mcp help                  Show this help message")
 	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Server flags (for 'swazz-engine mcp'):")
+	fmt.Fprintln(w, "  --db <path>                  SQLite database path (default: ~/.swazz/mcp-runs.db, or :memory:)")
+	fmt.Fprintln(w, "  --allow-private-ips          Allow scanning private/loopback IP addresses (default: false)")
+	fmt.Fprintln(w, "  --enable-waf-check           Enable external pre-scan WAF fingerprinting (default: false)")
+	fmt.Fprintln(w, "  --max-concurrent-scans <n>   Maximum concurrent scans (default: 2, max: 4)")
+	fmt.Fprintln(w, "  --max-body-bytes <n>         Maximum stored/returned body bytes per item (default: 16384, max: 65536)")
+	fmt.Fprintln(w, "  --max-stored-runs <n>        Maximum finished runs retained in SQLite (default: 100, max: 10000)")
+	fmt.Fprintln(w, "  --log-level <level>          Log level: debug, info, warn, error (default: info)")
+	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Supported clients (--client):")
-	fmt.Fprintln(w, "  claude-code, claude-desktop, cursor, antigravity, windsurf, vscode, codex")
+	fmt.Fprintln(w, "  auto, all, claude-code, claude-desktop, cursor, antigravity, windsurf, vscode, codex")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Examples:")
 	fmt.Fprintln(w, "  swazz-engine mcp install")
@@ -78,7 +87,7 @@ func printMCPHelp(w io.Writer) {
 func runMCPInstall(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("mcp install", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	client := flags.String("client", "auto", "Target client (auto, claude-code, claude-desktop, cursor, antigravity, windsurf, vscode, codex)")
+	client := flags.String("client", "auto", "Target client (auto, all, claude-code, claude-desktop, cursor, antigravity, windsurf, vscode, codex)")
 	scope := flags.String("scope", "user", "Config scope: user or project")
 	name := flags.String("name", "swazz", "Server entry name (^[a-zA-Z0-9_-]{1,64}$)")
 	allowPrivateIPs := flags.Bool("allow-private-ips", false, "Include --allow-private-ips in server args")
@@ -86,6 +95,7 @@ func runMCPInstall(args []string, stdout, stderr io.Writer) error {
 	enableWAFCheck := flags.Bool("enable-waf-check", false, "Include --enable-waf-check in server args")
 	commandOverride := flags.String("command", "", "Override executable path written to client config")
 	dryRun := flags.Bool("dry-run", false, "Preview changes without modifying any files")
+	force := flags.Bool("force", false, "Overwrite an existing non-swazz entry with the same --name")
 	jsonOut := flags.Bool("json", false, "Output result as JSON")
 
 	if err := flags.Parse(args); err != nil {
@@ -120,6 +130,7 @@ func runMCPInstall(args []string, stdout, stderr io.Writer) error {
 		EnableWAFCheck:  *enableWAFCheck,
 		Command:         cmdPath,
 		DryRun:          *dryRun,
+		Force:           *force,
 	})
 	if len(results) > 0 {
 		if err := renderMCPActionResults(stdout, "install", *name, *dryRun, *jsonOut, results); err != nil {
@@ -136,6 +147,7 @@ func runMCPUninstall(args []string, stdout, stderr io.Writer) error {
 	scope := flags.String("scope", "user", "Config scope: user or project")
 	name := flags.String("name", "swazz", "Server entry name (^[a-zA-Z0-9_-]{1,64}$)")
 	dryRun := flags.Bool("dry-run", false, "Preview changes without modifying any files")
+	force := flags.Bool("force", false, "Remove an existing non-swazz entry with the same --name")
 	jsonOut := flags.Bool("json", false, "Output result as JSON")
 
 	if err := flags.Parse(args); err != nil {
@@ -158,6 +170,7 @@ func runMCPUninstall(args []string, stdout, stderr io.Writer) error {
 		Scope:  mcpserver.Scope(*scope),
 		Name:   *name,
 		DryRun: *dryRun,
+		Force:  *force,
 	})
 	if err := renderMCPActionResults(stdout, "uninstall", *name, *dryRun, *jsonOut, results); err != nil {
 		return err
@@ -211,6 +224,7 @@ type mcpActionOutput struct {
 func renderMCPActionResults(w io.Writer, action, name string, dryRun, jsonOut bool, results []mcpserver.ClientActionResult) error {
 	if jsonOut {
 		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		return enc.Encode(mcpActionOutput{
 			Action:     action,

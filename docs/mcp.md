@@ -91,9 +91,10 @@ Supported `--client` values: `claude-code`, `claude-desktop`, `cursor`, `antigra
 | `--enable-waf-check` | `install` | `false` | Add `--enable-waf-check` to the configured server `args`. |
 | `--command <path>` | `install` | auto-resolved | Override the `swazz-engine` binary path written to config. |
 | `--dry-run` | `install`, `uninstall` | `false` | Preview changes without writing any files. |
+| `--force` | `install`, `uninstall` | `false` | Overwrite or remove an existing non-swazz entry with the same `--name`. |
 | `--json` | `install`, `uninstall`, `status` | `false` | Emit structured JSON output (never prints other servers' entries). |
 
-Config writes are atomic (`temp` + `fsync` + `rename`, `0600` for new files), preserve existing permissions and dotfile symlinks, and fail closed on malformed JSON without modifying the file.
+Config writes are atomic (`temp` + `fsync` + concurrent-modification check + `rename`, `0600` for new files), preserve existing permissions, custom fields (`env`, `disabled`, etc.), and dotfile symlinks, honor `CODEX_HOME` and `CLAUDE_CONFIG_DIR` overrides, and fail closed on malformed JSON or TOML without modifying the file or leaking raw values.
 
 ### Client Configuration Example (Claude Desktop / Cursor / Antigravity)
 

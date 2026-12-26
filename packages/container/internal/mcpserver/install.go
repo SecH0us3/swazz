@@ -14,12 +14,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
-const maxConfigBytes = 10 << 20 // 10 MiB
+const (
+	maxConfigBytes    = 10 << 20 // 10 MiB
+	maxWriteAttempts  = 3
+	redactedArgMarker = "<redacted>"
+)
 
 var validServerNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
@@ -42,12 +49,14 @@ const (
 
 // Env holds injectable OS/environment dependencies for testing.
 type Env struct {
-	HomeDir       string
-	AppDataDir    string
-	XDGConfigHome string
-	WorkDir       string
-	GOOS          string
-	LookPath      func(string) (string, error)
+	HomeDir         string
+	AppDataDir      string
+	XDGConfigHome   string
+	CodexHome       string
+	ClaudeConfigDir string
+	WorkDir         string
+	GOOS            string
+	LookPath        func(string) (string, error)
 }
 
 // DefaultEnv returns an Env populated from the current process environment.
@@ -61,26 +70,28 @@ func DefaultEnv() (Env, error) {
 		wd = ""
 	}
 	return Env{
-		HomeDir:       home,
-		AppDataDir:    os.Getenv("APPDATA"),
-		XDGConfigHome: os.Getenv("XDG_CONFIG_HOME"),
-		WorkDir:       wd,
-		GOOS:          runtime.GOOS,
-		LookPath:      exec.LookPath,
+		HomeDir:         home,
+		AppDataDir:      os.Getenv("APPDATA"),
+		XDGConfigHome:   os.Getenv("XDG_CONFIG_HOME"),
+		CodexHome:       os.Getenv("CODEX_HOME"),
+		ClaudeConfigDir: os.Getenv("CLAUDE_CONFIG_DIR"),
+		WorkDir:         wd,
+		GOOS:            runtime.GOOS,
+		LookPath:        exec.LookPath,
 	}, nil
 }
 
 // ClientSpec describes a supported MCP client and how its config is located and formatted.
 type ClientSpec struct {
-	ID              string
-	DisplayName     string
-	Format          ConfigFormat
-	JSONRootKey     string // "mcpServers" or "servers"
+	ID               string
+	DisplayName      string
+	Format           ConfigFormat
+	JSONRootKey      string // "mcpServers" or "servers"
 	IncludeTypeStdio bool
-	SupportsProject bool
-	UserPath        func(Env) (string, error)
-	ProjectPath     func(Env) (string, error)
-	DetectUser      func(Env) bool
+	SupportsProject  bool
+	UserPath         func(Env) (string, error)
+	ProjectPath      func(Env) (string, error)
+	DetectUser       func(Env) bool
 }
 
 // ClientRegistry returns all supported MCP clients in deterministic order.
@@ -94,6 +105,9 @@ func ClientRegistry() []ClientSpec {
 			IncludeTypeStdio: true,
 			SupportsProject:  true,
 			UserPath: func(e Env) (string, error) {
+				if e.ClaudeConfigDir != "" {
+					return filepath.Join(e.ClaudeConfigDir, ".claude.json"), nil
+				}
 				if e.HomeDir == "" {
 					return "", errors.New("home directory is empty")
 				}
@@ -106,6 +120,11 @@ func ClientRegistry() []ClientSpec {
 				return filepath.Join(e.WorkDir, ".mcp.json"), nil
 			},
 			DetectUser: func(e Env) bool {
+				if e.ClaudeConfigDir != "" {
+					if pathExists(filepath.Join(e.ClaudeConfigDir, ".claude.json")) || dirExists(e.ClaudeConfigDir) {
+						return true
+					}
+				}
 				if e.HomeDir != "" {
 					if pathExists(filepath.Join(e.HomeDir, ".claude.json")) || dirExists(filepath.Join(e.HomeDir, ".claude")) {
 						return true
@@ -229,12 +248,18 @@ func ClientRegistry() []ClientSpec {
 			DisplayName: "Codex",
 			Format:      FormatTOML,
 			UserPath: func(e Env) (string, error) {
+				if e.CodexHome != "" {
+					return filepath.Join(e.CodexHome, "config.toml"), nil
+				}
 				if e.HomeDir == "" {
 					return "", errors.New("home directory is empty")
 				}
 				return filepath.Join(e.HomeDir, ".codex", "config.toml"), nil
 			},
 			DetectUser: func(e Env) bool {
+				if e.CodexHome != "" && dirExists(e.CodexHome) {
+					return true
+				}
 				if e.HomeDir != "" && dirExists(filepath.Join(e.HomeDir, ".codex")) {
 					return true
 				}
@@ -306,12 +331,43 @@ func ValidateServerName(name string) error {
 	return nil
 }
 
-// ValidateSingleLineValue rejects NUL bytes, CR, and LF in CLI path/command arguments.
+// ValidateSingleLineValue rejects ASCII control characters (< 0x20 or 0x7f) in CLI path/command arguments.
 func ValidateSingleLineValue(flagName, val string) error {
-	if strings.ContainsAny(val, "\x00\r\n") {
-		return fmt.Errorf("invalid %s: must not contain NUL, CR, or LF characters", flagName)
+	for i := 0; i < len(val); i++ {
+		if val[i] < 0x20 || val[i] == 0x7f {
+			return fmt.Errorf("invalid %s: must not contain control characters", flagName)
+		}
 	}
 	return nil
+}
+
+func isAbsAnyOS(p string) bool {
+	if filepath.IsAbs(p) {
+		return true
+	}
+	// Recognize Windows drive-letter paths (e.g. C:\...) even when running on POSIX.
+	if len(p) >= 3 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		return true
+	}
+	return false
+}
+
+func normalizeRelativePathIfNeeded(p string) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	if isAbsAnyOS(p) {
+		return p, nil
+	}
+	// Keep bare command names (no path separator and not "."/"..") for PATH lookup.
+	if !strings.ContainsAny(p, `/\`) && p != "." && p != ".." {
+		return p, nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("resolve path: %w", err)
+	}
+	return filepath.Clean(abs), nil
 }
 
 // ResolveCommandPath resolves the swazz-engine executable path without EvalSymlinks
@@ -321,7 +377,11 @@ func ResolveCommandPath(override string) (cmdPath string, warning string, err er
 		if err := ValidateSingleLineValue("--command", override); err != nil {
 			return "", "", err
 		}
-		return override, "", nil
+		norm, err := normalizeRelativePathIfNeeded(override)
+		if err != nil {
+			return "", "", err
+		}
+		return norm, "", nil
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -352,7 +412,15 @@ func BuildServerArgs(allowPrivateIPs bool, dbPath string, enableWAFCheck bool) (
 		if err := ValidateSingleLineValue("--db", dbPath); err != nil {
 			return nil, err
 		}
-		args = append(args, "--db", dbPath)
+		normDB := dbPath
+		if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") && !isAbsAnyOS(dbPath) {
+			abs, err := filepath.Abs(dbPath)
+			if err != nil {
+				return nil, fmt.Errorf("resolve --db path: %w", err)
+			}
+			normDB = filepath.Clean(abs)
+		}
+		args = append(args, "--db", normDB)
 	}
 	if enableWAFCheck {
 		args = append(args, "--enable-waf-check")
@@ -370,14 +438,16 @@ type ServerEntry struct {
 
 // ClientActionResult describes the outcome of install, uninstall, or status for one client target.
 type ClientActionResult struct {
-	Client     string       `json:"client"`
-	Scope      Scope        `json:"scope"`
-	ConfigPath string       `json:"config_path"`
-	Format     ConfigFormat `json:"format"`
-	Status     string       `json:"status"` // installed, updated, unchanged, uninstalled, not_found, dry_run, present, absent
-	Detected   bool         `json:"detected,omitempty"`
-	Entry      *ServerEntry `json:"entry,omitempty"`
-	Error      string       `json:"error,omitempty"`
+	Client       string       `json:"client"`
+	Scope        Scope        `json:"scope"`
+	ConfigPath   string       `json:"config_path"`
+	Format       ConfigFormat `json:"format"`
+	Status       string       `json:"status"` // installed, updated, unchanged, uninstalled, not_found, dry_run, present, absent
+	Detected     bool         `json:"detected,omitempty"`
+	Foreign      bool         `json:"foreign,omitempty"`
+	ArgsRedacted bool         `json:"args_redacted,omitempty"`
+	Entry        *ServerEntry `json:"entry,omitempty"`
+	Error        string       `json:"error,omitempty"`
 }
 
 // InstallOptions configures Install.
@@ -390,6 +460,7 @@ type InstallOptions struct {
 	EnableWAFCheck  bool
 	Command         string
 	DryRun          bool
+	Force           bool
 }
 
 // UninstallOptions configures Uninstall.
@@ -398,6 +469,7 @@ type UninstallOptions struct {
 	Scope  Scope
 	Name   string
 	DryRun bool
+	Force  bool
 }
 
 // StatusOptions configures Status.
@@ -414,9 +486,53 @@ type targetClient struct {
 	detected bool
 }
 
+func baseNameAnyOS(p string) string {
+	if i := strings.LastIndexAny(p, `/\`); i != -1 {
+		return p[i+1:]
+	}
+	return p
+}
+
+func isSwazzEntry(entry ServerEntry, expectedCmd string) bool {
+	if len(entry.Args) == 0 || entry.Args[0] != "mcp" {
+		return false
+	}
+	base := baseNameAnyOS(entry.Command)
+	if strings.HasPrefix(base, "swazz-engine") {
+		return true
+	}
+	if expectedCmd != "" && (entry.Command == expectedCmd || base == baseNameAnyOS(expectedCmd)) {
+		return true
+	}
+	return false
+}
+
 func resolveInstallTargets(env Env, client string, scope Scope) ([]targetClient, error) {
 	if scope != ScopeUser && scope != ScopeProject {
 		return nil, fmt.Errorf("invalid --scope %q: must be 'user' or 'project'", scope)
+	}
+	if client == "all" {
+		var targets []targetClient
+		for _, spec := range ClientRegistry() {
+			if scope == ScopeProject {
+				if !spec.SupportsProject || spec.ProjectPath == nil {
+					continue
+				}
+				p, err := spec.ProjectPath(env)
+				if err != nil {
+					return nil, err
+				}
+				targets = append(targets, targetClient{spec: spec, scope: ScopeProject, path: p, detected: true})
+			} else {
+				p, err := spec.UserPath(env)
+				if err != nil {
+					return nil, err
+				}
+				det := spec.DetectUser != nil && spec.DetectUser(env)
+				targets = append(targets, targetClient{spec: spec, scope: ScopeUser, path: p, detected: det})
+			}
+		}
+		return targets, nil
 	}
 	if client == "" || client == "auto" {
 		if scope == ScopeProject {
@@ -566,6 +682,12 @@ func Install(env Env, opts InstallOptions) ([]ClientActionResult, error) {
 	if err := ValidateSingleLineValue("--command", opts.Command); err != nil {
 		return nil, err
 	}
+	normCmd, err := normalizeRelativePathIfNeeded(opts.Command)
+	if err != nil {
+		return nil, err
+	}
+	opts.Command = normCmd
+
 	args, err := BuildServerArgs(opts.AllowPrivateIPs, opts.DBPath, opts.EnableWAFCheck)
 	if err != nil {
 		return nil, err
@@ -595,7 +717,7 @@ func Install(env Env, opts InstallOptions) ([]ClientActionResult, error) {
 			Entry:      &entry,
 		}
 
-		status, err := applyInstallTarget(t.spec, t.path, opts.Name, entry, opts.DryRun)
+		status, err := applyInstallTarget(t.spec, t.path, opts.Name, entry, opts.DryRun, opts.Force)
 		if err != nil {
 			res.Status = "error"
 			res.Error = err.Error()
@@ -637,7 +759,7 @@ func Uninstall(env Env, opts UninstallOptions) ([]ClientActionResult, error) {
 			Format:     t.spec.Format,
 			Detected:   t.detected,
 		}
-		status, err := applyUninstallTarget(t.spec, t.path, opts.Name, opts.DryRun)
+		status, err := applyUninstallTarget(t.spec, t.path, opts.Name, opts.DryRun, opts.Force)
 		if err != nil {
 			res.Status = "error"
 			res.Error = err.Error()
@@ -686,6 +808,11 @@ func Status(env Env, opts StatusOptions) ([]ClientActionResult, error) {
 			}
 		} else if present {
 			res.Status = "present"
+			if !isSwazzEntry(entry, "") {
+				res.Foreign = true
+				res.ArgsRedacted = true
+				entry.Args = []string{redactedArgMarker}
+			}
 			res.Entry = &entry
 		} else {
 			res.Status = "absent"
@@ -695,77 +822,92 @@ func Status(env Env, opts StatusOptions) ([]ClientActionResult, error) {
 	return results, firstErr
 }
 
-func applyInstallTarget(spec ClientSpec, path, name string, entry ServerEntry, dryRun bool) (string, error) {
-	data, writeTarget, perm, exists, err := readRegularConfig(path)
-	if err != nil {
-		return "", err
-	}
+func applyInstallTarget(spec ClientSpec, path, name string, entry ServerEntry, dryRun, force bool) (string, error) {
+	for attempt := 0; attempt < maxWriteAttempts; attempt++ {
+		data, writeTarget, perm, exists, err := readRegularConfig(path)
+		if err != nil {
+			return "", err
+		}
 
-	var newData []byte
-	var changed bool
-	switch spec.Format {
-	case FormatJSON:
-		newData, changed, err = upsertJSONConfig(data, exists, spec.JSONRootKey, name, entry)
-	case FormatTOML:
-		newData, changed, err = upsertTOMLConfig(data, exists, name, entry)
-	default:
-		return "", fmt.Errorf("unsupported format %q", spec.Format)
-	}
-	if err != nil {
-		return "", err
-	}
+		var newData []byte
+		var changed bool
+		var hadEntry bool
+		switch spec.Format {
+		case FormatJSON:
+			newData, changed, hadEntry, err = upsertJSONConfig(data, exists, spec.JSONRootKey, name, entry, force)
+		case FormatTOML:
+			newData, changed, hadEntry, err = upsertTOMLConfig(data, exists, name, entry, force)
+		default:
+			return "", fmt.Errorf("unsupported format %q", spec.Format)
+		}
+		if err != nil {
+			return "", err
+		}
 
-	if dryRun {
+		if dryRun {
+			if !changed {
+				return "unchanged", nil
+			}
+			return "dry_run", nil
+		}
 		if !changed {
 			return "unchanged", nil
 		}
-		return "dry_run", nil
-	}
-	if !changed {
-		return "unchanged", nil
-	}
 
-	if err := writeAtomicFile(writeTarget, newData, perm); err != nil {
-		return "", err
+		err = writeAtomicFileCAS(path, writeTarget, data, exists, newData, perm)
+		if errors.Is(err, errConcurrentModification) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if hadEntry {
+			return "updated", nil
+		}
+		return "installed", nil
 	}
-	if exists {
-		return "updated", nil
-	}
-	return "installed", nil
+	return "", errors.New("concurrent modification detected while writing config; please retry")
 }
 
-func applyUninstallTarget(spec ClientSpec, path, name string, dryRun bool) (string, error) {
-	data, writeTarget, perm, exists, err := readRegularConfig(path)
-	if err != nil {
-		return "", err
-	}
-	if !exists {
-		return "not_found", nil
-	}
+func applyUninstallTarget(spec ClientSpec, path, name string, dryRun, force bool) (string, error) {
+	for attempt := 0; attempt < maxWriteAttempts; attempt++ {
+		data, writeTarget, perm, exists, err := readRegularConfig(path)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return "not_found", nil
+		}
 
-	var newData []byte
-	var removed bool
-	switch spec.Format {
-	case FormatJSON:
-		newData, removed, err = deleteJSONConfig(data, spec.JSONRootKey, name)
-	case FormatTOML:
-		newData, removed, err = deleteTOMLConfig(data, name)
-	default:
-		return "", fmt.Errorf("unsupported format %q", spec.Format)
+		var newData []byte
+		var removed bool
+		switch spec.Format {
+		case FormatJSON:
+			newData, removed, err = deleteJSONConfig(data, spec.JSONRootKey, name, force)
+		case FormatTOML:
+			newData, removed, err = deleteTOMLConfig(data, name, force)
+		default:
+			return "", fmt.Errorf("unsupported format %q", spec.Format)
+		}
+		if err != nil {
+			return "", err
+		}
+		if !removed {
+			return "not_found", nil
+		}
+		if dryRun {
+			return "dry_run", nil
+		}
+		err = writeAtomicFileCAS(path, writeTarget, data, exists, newData, perm)
+		if errors.Is(err, errConcurrentModification) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return "uninstalled", nil
 	}
-	if err != nil {
-		return "", err
-	}
-	if !removed {
-		return "not_found", nil
-	}
-	if dryRun {
-		return "dry_run", nil
-	}
-	if err := writeAtomicFile(writeTarget, newData, perm); err != nil {
-		return "", err
-	}
-	return "uninstalled", nil
+	return "", errors.New("concurrent modification detected while updating config; please retry")
 }
 
 func readTargetEntry(spec ClientSpec, path, name string) (ServerEntry, bool, error) {
@@ -785,6 +927,8 @@ func readTargetEntry(spec ClientSpec, path, name string) (ServerEntry, bool, err
 		return ServerEntry{}, false, fmt.Errorf("unsupported format %q", spec.Format)
 	}
 }
+
+var errConcurrentModification = errors.New("config file changed concurrently")
 
 // readRegularConfig safely checks and reads a config file, resolving symlinks (for dotfiles)
 // while rejecting broken symlinks, directories, FIFOs, and oversized files (> 10 MiB).
@@ -838,8 +982,8 @@ func readRegularConfig(path string) (data []byte, writeTarget string, perm os.Fi
 	return raw, writeTarget, perm, true, nil
 }
 
-func writeAtomicFile(target string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(target)
+func writeAtomicFileCAS(origPath, writeTarget string, expectedData []byte, expectedExists bool, newData []byte, perm os.FileMode) error {
+	dir := filepath.Dir(writeTarget)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("create directory %s: %w", dir, err)
 	}
@@ -859,7 +1003,7 @@ func writeAtomicFile(target string, data []byte, perm os.FileMode) error {
 		_ = tmp.Close()
 		return fmt.Errorf("chmod temp file: %w", err)
 	}
-	if _, err := tmp.Write(data); err != nil {
+	if _, err := tmp.Write(newData); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write temp file: %w", err)
 	}
@@ -870,17 +1014,41 @@ func writeAtomicFile(target string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
-	if err := os.Rename(tmpName, target); err != nil { // #nosec G703 -- target is validated user/project config path
-		return fmt.Errorf("rename %s -> %s: %w", tmpName, target, err)
+
+	// Re-verify the target did not change between read and rename.
+	curData, _, _, curExists, err := readRegularConfig(origPath)
+	if err != nil {
+		return err
+	}
+	if curExists != expectedExists || (curExists && !bytes.Equal(curData, expectedData)) {
+		return errConcurrentModification
+	}
+
+	if err := os.Rename(tmpName, writeTarget); err != nil { // #nosec G703 -- target is validated user/project config path
+		return fmt.Errorf("rename %s -> %s: %w", tmpName, writeTarget, err)
 	}
 	cleanup = false
 	return nil
 }
 
+func marshalJSONPretty(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func parseJSONRootAndServers(data []byte, rootKey string) (map[string]json.RawMessage, map[string]json.RawMessage, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return make(map[string]json.RawMessage), make(map[string]json.RawMessage), nil
+	}
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(data, &root); err != nil {
-		return nil, nil, fmt.Errorf("invalid JSON config: %w", err)
+		return nil, nil, errors.New("invalid JSON config: syntax error")
 	}
 	if root == nil {
 		return nil, nil, errors.New("invalid JSON config: top-level value must be a JSON object")
@@ -897,19 +1065,33 @@ func parseJSONRootAndServers(data []byte, rootKey string) (map[string]json.RawMe
 	return root, servers, nil
 }
 
-func upsertJSONConfig(data []byte, exists bool, rootKey, name string, entry ServerEntry) ([]byte, bool, error) {
+func upsertJSONConfig(data []byte, exists bool, rootKey, name string, entry ServerEntry, force bool) ([]byte, bool, bool, error) {
 	var root map[string]json.RawMessage
 	var servers map[string]json.RawMessage
+	var hadEntry bool
+	var entryObj map[string]json.RawMessage
+
 	if exists {
 		var err error
 		root, servers, err = parseJSONRootAndServers(data, rootKey)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		if existingRaw, ok := servers[name]; ok {
+			hadEntry = true
+			if err := json.Unmarshal(existingRaw, &entryObj); err != nil || entryObj == nil {
+				return nil, false, true, fmt.Errorf("invalid JSON config: %q.%s must be a JSON object", rootKey, name)
+			}
 			var existing ServerEntry
-			if err := json.Unmarshal(existingRaw, &existing); err == nil && entriesEqual(existing, entry) {
-				return nil, false, nil
+			if err := json.Unmarshal(existingRaw, &existing); err == nil {
+				if !force && !isSwazzEntry(existing, entry.Command) {
+					return nil, false, true, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to overwrite", name)
+				}
+				if entriesEqual(existing, entry) {
+					return nil, false, true, nil
+				}
+			} else if !force {
+				return nil, false, true, fmt.Errorf("existing entry %q has unexpected format; pass --force to overwrite", name)
 			}
 		}
 	} else {
@@ -917,33 +1099,60 @@ func upsertJSONConfig(data []byte, exists bool, rootKey, name string, entry Serv
 		servers = make(map[string]json.RawMessage)
 	}
 
-	entryBytes, err := json.Marshal(entry)
-	if err != nil {
-		return nil, false, err
+	if entryObj == nil {
+		entryObj = make(map[string]json.RawMessage)
 	}
-	servers[name] = json.RawMessage(entryBytes)
+	if entry.Type != "" {
+		b, err := json.Marshal(entry.Type)
+		if err != nil {
+			return nil, false, hadEntry, err
+		}
+		entryObj["type"] = b
+	}
+	cmdBytes, err := json.Marshal(entry.Command)
+	if err != nil {
+		return nil, false, hadEntry, err
+	}
+	entryObj["command"] = cmdBytes
+	argsBytes, err := json.Marshal(entry.Args)
+	if err != nil {
+		return nil, false, hadEntry, err
+	}
+	entryObj["args"] = argsBytes
+
+	mergedEntryBytes, err := json.Marshal(entryObj)
+	if err != nil {
+		return nil, false, hadEntry, err
+	}
+	servers[name] = json.RawMessage(mergedEntryBytes)
 
 	serversBytes, err := json.Marshal(servers)
 	if err != nil {
-		return nil, false, err
+		return nil, false, hadEntry, err
 	}
 	root[rootKey] = json.RawMessage(serversBytes)
 
-	out, err := json.MarshalIndent(root, "", "  ")
+	out, err := marshalJSONPretty(root)
 	if err != nil {
-		return nil, false, err
+		return nil, false, hadEntry, err
 	}
-	out = append(out, '\n')
-	return out, true, nil
+	return out, true, hadEntry, nil
 }
 
-func deleteJSONConfig(data []byte, rootKey, name string) ([]byte, bool, error) {
+func deleteJSONConfig(data []byte, rootKey, name string, force bool) ([]byte, bool, error) {
 	root, servers, err := parseJSONRootAndServers(data, rootKey)
 	if err != nil {
 		return nil, false, err
 	}
-	if _, ok := servers[name]; !ok {
+	existingRaw, ok := servers[name]
+	if !ok {
 		return nil, false, nil
+	}
+	if !force {
+		var existing ServerEntry
+		if err := json.Unmarshal(existingRaw, &existing); err != nil || !isSwazzEntry(existing, "") {
+			return nil, false, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to remove", name)
+		}
 	}
 	delete(servers, name)
 
@@ -953,11 +1162,10 @@ func deleteJSONConfig(data []byte, rootKey, name string) ([]byte, bool, error) {
 	}
 	root[rootKey] = json.RawMessage(serversBytes)
 
-	out, err := json.MarshalIndent(root, "", "  ")
+	out, err := marshalJSONPretty(root)
 	if err != nil {
 		return nil, false, err
 	}
-	out = append(out, '\n')
 	return out, true, nil
 }
 
@@ -972,7 +1180,7 @@ func readJSONEntry(data []byte, rootKey, name string) (ServerEntry, bool, error)
 	}
 	var entry ServerEntry
 	if err := json.Unmarshal(raw, &entry); err != nil {
-		return ServerEntry{}, true, fmt.Errorf("invalid entry for %q: %w", name, err)
+		return ServerEntry{}, true, fmt.Errorf("invalid JSON entry for %q", name)
 	}
 	return entry, true, nil
 }
@@ -989,7 +1197,111 @@ func entriesEqual(a, b ServerEntry) bool {
 	return true
 }
 
-// --- Section-aware Codex TOML editor ---
+// --- Section-aware Codex TOML editor backed by pelletier/go-toml/v2 ---
+
+func parseTOMLSafe(data []byte) (map[string]any, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return map[string]any{}, nil
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		var decErr *toml.DecodeError
+		if errors.As(err, &decErr) {
+			row, col := decErr.Position()
+			return nil, fmt.Errorf("invalid TOML config at line %d, column %d", row, col)
+		}
+		return nil, errors.New("invalid TOML config: syntax error")
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	return doc, nil
+}
+
+func cloneMapWithoutMCPServer(doc map[string]any, name string) map[string]any {
+	out := make(map[string]any, len(doc))
+	for k, v := range doc {
+		if k != "mcp_servers" {
+			out[k] = v
+			continue
+		}
+		m, ok := v.(map[string]any)
+		if !ok {
+			out[k] = v
+			continue
+		}
+		sub := make(map[string]any, len(m))
+		for sk, sv := range m {
+			if sk != name {
+				sub[sk] = sv
+			}
+		}
+		if len(sub) > 0 {
+			out[k] = sub
+		}
+	}
+	return out
+}
+
+func verifyTOMLStructuralPreservation(beforeDoc, afterData []byte, name string) error {
+	beforeMap, err := parseTOMLSafe(beforeDoc)
+	if err != nil {
+		return err
+	}
+	afterMap, err := parseTOMLSafe(afterData)
+	if err != nil {
+		return fmt.Errorf("internal TOML verification failed: %w", err)
+	}
+	bNorm := cloneMapWithoutMCPServer(beforeMap, name)
+	aNorm := cloneMapWithoutMCPServer(afterMap, name)
+	if !reflect.DeepEqual(bNorm, aNorm) {
+		return errors.New("refusing TOML update: structural verification detected unintended changes outside target server")
+	}
+	return nil
+}
+
+func extractTOMLServerEntry(doc map[string]any, name string) (ServerEntry, bool, error) {
+	rawMCP, ok := doc["mcp_servers"]
+	if !ok {
+		return ServerEntry{}, false, nil
+	}
+	mcpMap, ok := rawMCP.(map[string]any)
+	if !ok {
+		return ServerEntry{}, false, errors.New("invalid TOML config: mcp_servers must be a table")
+	}
+	rawSrv, ok := mcpMap[name]
+	if !ok {
+		return ServerEntry{}, false, nil
+	}
+	srvMap, ok := rawSrv.(map[string]any)
+	if !ok {
+		return ServerEntry{}, true, fmt.Errorf("invalid TOML entry for %q: expected a table", name)
+	}
+	var entry ServerEntry
+	if cmdRaw, exists := srvMap["command"]; exists {
+		cmdStr, ok := cmdRaw.(string)
+		if !ok {
+			return ServerEntry{}, true, fmt.Errorf("invalid TOML entry for %q: command must be a string", name)
+		}
+		entry.Command = cmdStr
+	}
+	if argsRaw, exists := srvMap["args"]; exists {
+		argsSlice, ok := argsRaw.([]any)
+		if !ok {
+			return ServerEntry{}, true, fmt.Errorf("invalid TOML entry for %q: args must be an array", name)
+		}
+		args := make([]string, 0, len(argsSlice))
+		for _, item := range argsSlice {
+			s, ok := item.(string)
+			if !ok {
+				return ServerEntry{}, true, fmt.Errorf("invalid TOML entry for %q: args elements must be strings", name)
+			}
+			args = append(args, s)
+		}
+		entry.Args = args
+	}
+	return entry, true, nil
+}
 
 func tomlQuoteString(s string) string {
 	var b strings.Builder
@@ -1015,29 +1327,131 @@ func tomlQuoteString(s string) string {
 	return b.String()
 }
 
-func renderTOMLSection(name string, entry ServerEntry) []string {
-	quotedArgs := make([]string, len(entry.Args))
-	for i, a := range entry.Args {
+func formatTOMLArgsLine(args []string) string {
+	quotedArgs := make([]string, len(args))
+	for i, a := range args {
 		quotedArgs[i] = tomlQuoteString(a)
 	}
+	return fmt.Sprintf("args = [%s]", strings.Join(quotedArgs, ", "))
+}
+
+func renderTOMLSection(name string, entry ServerEntry) []string {
 	return []string{
 		fmt.Sprintf("[mcp_servers.%s]", name),
 		fmt.Sprintf("command = %s", tomlQuoteString(entry.Command)),
-		fmt.Sprintf("args = [%s]", strings.Join(quotedArgs, ", ")),
+		formatTOMLArgsLine(entry.Args),
 	}
 }
 
-func isTOMLTableHeader(line string) (string, bool) {
+type tomlHeader struct {
+	parts []string
+	valid bool
+}
+
+// scanTOMLHeaders scans lines while tracking multiline string literals ("""...""" and ”'...”')
+// so lines inside multiline strings are never mistaken for [table] or [[array]] headers.
+func scanTOMLHeaders(lines []string) []tomlHeader {
+	headers := make([]tomlHeader, len(lines))
+	var mlDelim string // `"""` or `'''` when inside a multiline string
+	for i, line := range lines {
+		if mlDelim == "" {
+			if parts, ok := parseTOMLHeaderLine(line); ok {
+				headers[i] = tomlHeader{parts: parts, valid: true}
+				continue
+			}
+		}
+		mlDelim = advanceTOMLMultilineState(line, mlDelim)
+	}
+	return headers
+}
+
+func advanceTOMLMultilineState(line, mlDelim string) string {
+	inBasic := false
+	inLiteral := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		if mlDelim == `"""` {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if line[i] == '\\' {
+				escaped = true
+				continue
+			}
+			if strings.HasPrefix(line[i:], `"""`) {
+				mlDelim = ""
+				i += 2
+			}
+			continue
+		}
+		if mlDelim == `'''` {
+			if strings.HasPrefix(line[i:], `'''`) {
+				mlDelim = ""
+				i += 2
+			}
+			continue
+		}
+		if inBasic {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if line[i] == '\\' {
+				escaped = true
+				continue
+			}
+			if line[i] == '"' {
+				inBasic = false
+			}
+			continue
+		}
+		if inLiteral {
+			if line[i] == '\'' {
+				inLiteral = false
+			}
+			continue
+		}
+		if line[i] == '#' {
+			break
+		}
+		if strings.HasPrefix(line[i:], `"""`) {
+			mlDelim = `"""`
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(line[i:], `'''`) {
+			mlDelim = `'''`
+			i += 2
+			continue
+		}
+		if line[i] == '"' {
+			inBasic = true
+		} else if line[i] == '\'' {
+			inLiteral = true
+		}
+	}
+	return mlDelim
+}
+
+func parseTOMLHeaderLine(line string) ([]string, bool) {
 	trimmed := strings.TrimSpace(line)
 	if !strings.HasPrefix(trimmed, "[") {
-		return "", false
+		return nil, false
 	}
-	// Find matching ']' outside quotes.
+	isArray := strings.HasPrefix(trimmed, "[[")
+	startOffset := 1
+	closeSeq := "]"
+	if isArray {
+		startOffset = 2
+		closeSeq = "]]"
+	}
+
 	inDouble := false
 	inSingle := false
 	escaped := false
 	endIdx := -1
-	for i := 1; i < len(trimmed); i++ {
+	for i := startOffset; i < len(trimmed); i++ {
 		c := trimmed[i]
 		if inDouble {
 			if escaped {
@@ -1065,33 +1479,35 @@ func isTOMLTableHeader(line string) (string, bool) {
 		case '\'':
 			inSingle = true
 		case ']':
-			endIdx = i
+			if isArray {
+				if i+1 < len(trimmed) && trimmed[i+1] == ']' {
+					endIdx = i
+				}
+			} else {
+				endIdx = i
+			}
 		}
 		if endIdx != -1 {
 			break
 		}
 	}
 	if endIdx == -1 {
-		return "", false
+		return nil, false
 	}
-	rest := strings.TrimSpace(trimmed[endIdx+1:])
+	rest := strings.TrimSpace(trimmed[endIdx+len(closeSeq):])
 	if rest != "" && !strings.HasPrefix(rest, "#") {
-		return "", false
+		return nil, false
 	}
-	inner := strings.TrimSpace(trimmed[1:endIdx])
-	// Handle [[array_of_tables]] by stripping outer brackets if present.
-	if strings.HasPrefix(inner, "[") && strings.HasSuffix(rest, "]") {
-		return "", true
-	}
-	return inner, true
+	inner := strings.TrimSpace(trimmed[startOffset:endIdx])
+	return splitTOMLDottedKey(inner), true
 }
 
-func matchMCPServersSection(headerInner, targetName string) bool {
-	parts := splitTOMLDottedKey(headerInner)
-	if len(parts) != 2 {
-		return false
-	}
-	return parts[0] == "mcp_servers" && parts[1] == targetName
+func matchMCPServersExact(parts []string, targetName string) bool {
+	return len(parts) == 2 && parts[0] == "mcp_servers" && parts[1] == targetName
+}
+
+func matchMCPServersPrefix(parts []string, targetName string) bool {
+	return len(parts) >= 2 && parts[0] == "mcp_servers" && parts[1] == targetName
 }
 
 func splitTOMLDottedKey(s string) []string {
@@ -1174,15 +1590,14 @@ func splitLinesPreserve(data []byte) []string {
 	return strings.Split(s, "\n")
 }
 
-func findTOMLSectionBounds(lines []string, name string) (start, end int, found bool) {
+func findTOMLSectionBounds(lines []string, headers []tomlHeader, name string) (start, end int, found bool) {
 	start = -1
-	for i, line := range lines {
-		inner, isHeader := isTOMLTableHeader(line)
-		if !isHeader {
+	for i := range lines {
+		if !headers[i].valid {
 			continue
 		}
 		if start == -1 {
-			if matchMCPServersSection(inner, name) {
+			if matchMCPServersExact(headers[i].parts, name) {
 				start = i
 			}
 		} else {
@@ -1195,27 +1610,203 @@ func findTOMLSectionBounds(lines []string, name string) (start, end int, found b
 	return -1, -1, false
 }
 
-func upsertTOMLConfig(data []byte, exists bool, name string, entry ServerEntry) ([]byte, bool, error) {
+// updateTOMLSectionLines updates only `command` and `args` inside [mcp_servers.<name>],
+// preserving other keys (env, startup_timeout_sec, enabled, comments) and handling multiline args.
+func updateTOMLSectionLines(sectionBody []string, entry ServerEntry) []string {
+	cmdLine := fmt.Sprintf("command = %s", tomlQuoteString(entry.Command))
+	argsLine := formatTOMLArgsLine(entry.Args)
+
+	var out []string
+	replacedCmd := false
+	replacedArgs := false
+	bracketDepth := 0
+	skippingArgs := false
+
+	for _, line := range sectionBody {
+		if skippingArgs {
+			bracketDepth += countBracketsOutsideStrings(line)
+			if bracketDepth <= 0 {
+				skippingArgs = false
+				bracketDepth = 0
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			out = append(out, line)
+			continue
+		}
+		if eq := strings.IndexByte(trimmed, '='); eq != -1 {
+			key := strings.TrimSpace(trimmed[:eq])
+			val := strings.TrimSpace(trimmed[eq+1:])
+			if key == "command" {
+				if !replacedCmd {
+					out = append(out, cmdLine)
+					replacedCmd = true
+				}
+				continue
+			}
+			if key == "args" {
+				if !replacedArgs {
+					out = append(out, argsLine)
+					replacedArgs = true
+				}
+				d := countBracketsOutsideStrings(val)
+				if d > 0 {
+					skippingArgs = true
+					bracketDepth = d
+				}
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+
+	// Insert missing command/args before trailing blank/comment lines of the section.
+	insertAt := len(out)
+	for insertAt > 0 {
+		t := strings.TrimSpace(out[insertAt-1])
+		if t == "" || strings.HasPrefix(t, "#") {
+			insertAt--
+		} else {
+			break
+		}
+	}
+	var toInsert []string
+	if !replacedCmd {
+		toInsert = append(toInsert, cmdLine)
+	}
+	if !replacedArgs {
+		toInsert = append(toInsert, argsLine)
+	}
+	if len(toInsert) > 0 {
+		result := make([]string, 0, len(out)+len(toInsert))
+		result = append(result, out[:insertAt]...)
+		result = append(result, toInsert...)
+		result = append(result, out[insertAt:]...)
+		return result
+	}
+	return out
+}
+
+func countBracketsOutsideStrings(s string) int {
+	depth := 0
+	inDouble := false
+	inSingle := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inDouble {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '#':
+			return depth
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '[':
+			depth++
+		case ']':
+			depth--
+		}
+	}
+	return depth
+}
+
+func hasTopLevelInlineMCPServers(lines []string, headers []tomlHeader) bool {
+	inAnySection := false
+	for i, line := range lines {
+		if headers[i].valid {
+			inAnySection = true
+			if len(headers[i].parts) == 1 && headers[i].parts[0] == "mcp_servers" {
+				// [mcp_servers] table itself can hold inline `swazz = {...}`
+				continue
+			}
+			continue
+		}
+		if !inAnySection {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if eq := strings.IndexByte(trimmed, '='); eq != -1 {
+				parts := splitTOMLDottedKey(strings.TrimSpace(trimmed[:eq]))
+				if len(parts) > 0 && parts[0] == "mcp_servers" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func upsertTOMLConfig(data []byte, exists bool, name string, entry ServerEntry, force bool) ([]byte, bool, bool, error) {
 	newSection := renderTOMLSection(name, entry)
 	if !exists || len(bytes.TrimSpace(data)) == 0 {
 		out := strings.Join(newSection, "\n") + "\n"
-		return []byte(out), true, nil
+		if err := verifyTOMLStructuralPreservation(nil, []byte(out), name); err != nil {
+			return nil, false, false, err
+		}
+		return []byte(out), true, false, nil
 	}
 
-	if existingEntry, present, err := readTOMLEntry(data, name); err == nil && present && entriesEqual(existingEntry, entry) {
-		return nil, false, nil
+	beforeDoc, err := parseTOMLSafe(data)
+	if err != nil {
+		return nil, false, false, err
+	}
+	existingEntry, hadEntry, err := extractTOMLServerEntry(beforeDoc, name)
+	if err != nil {
+		return nil, false, hadEntry, err
+	}
+	if hadEntry {
+		if !force && !isSwazzEntry(existingEntry, entry.Command) {
+			return nil, false, true, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to overwrite", name)
+		}
+		if entriesEqual(existingEntry, entry) {
+			return nil, false, true, nil
+		}
 	}
 
 	lines := splitLinesPreserve(data)
-	start, end, found := findTOMLSectionBounds(lines, name)
+	headers := scanTOMLHeaders(lines)
+	start, end, found := findTOMLSectionBounds(lines, headers, name)
+
+	if hadEntry && !found {
+		return nil, false, true, fmt.Errorf("mcp_servers.%s is defined via an inline table or dotted key; please convert it to a [mcp_servers.%s] table", name, name)
+	}
+	if !found && hasTopLevelInlineMCPServers(lines, headers) {
+		return nil, false, hadEntry, errors.New("mcp_servers is defined via a top-level inline table or dotted key; cannot safely append [mcp_servers] section")
+	}
 
 	var outLines []string
 	if found {
-		outLines = append(outLines, lines[:start]...)
-		outLines = append(outLines, newSection...)
-		// Preserve a blank line before the next section if the original had one.
+		outLines = append(outLines, lines[:start+1]...)
+		updatedBody := updateTOMLSectionLines(lines[start+1:end], entry)
+		outLines = append(outLines, updatedBody...)
 		if end < len(lines) {
-			outLines = append(outLines, "")
+			// Ensure a blank line before the next section if the section body doesn't end with one.
+			if len(outLines) > 0 && strings.TrimSpace(outLines[len(outLines)-1]) != "" {
+				outLines = append(outLines, "")
+			}
 			outLines = append(outLines, lines[end:]...)
 		}
 	} else {
@@ -1226,145 +1817,96 @@ func upsertTOMLConfig(data []byte, exists bool, name string, entry ServerEntry) 
 		outLines = append(outLines, newSection...)
 	}
 
-	out := strings.Join(outLines, "\n") + "\n"
-	return []byte(out), true, nil
+	out := []byte(strings.Join(outLines, "\n") + "\n")
+	if err := verifyTOMLStructuralPreservation(data, out, name); err != nil {
+		return nil, false, hadEntry, err
+	}
+	return out, true, hadEntry, nil
 }
 
-func deleteTOMLConfig(data []byte, name string) ([]byte, bool, error) {
-	lines := splitLinesPreserve(data)
-	start, end, found := findTOMLSectionBounds(lines, name)
-	if !found {
+func deleteTOMLConfig(data []byte, name string, force bool) ([]byte, bool, error) {
+	beforeDoc, err := parseTOMLSafe(data)
+	if err != nil {
+		return nil, false, err
+	}
+	existingEntry, hadEntry, err := extractTOMLServerEntry(beforeDoc, name)
+	if err != nil {
+		return nil, false, err
+	}
+	if !hadEntry {
 		return nil, false, nil
+	}
+	if !force && !isSwazzEntry(existingEntry, "") {
+		return nil, false, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to remove", name)
+	}
+
+	lines := splitLinesPreserve(data)
+	headers := scanTOMLHeaders(lines)
+
+	// Collect all ranges [start, end) matching mcp_servers.<name> or any subtable mcp_servers.<name>.*
+	type span struct{ start, end int }
+	var spans []span
+	i := 0
+	for i < len(lines) {
+		if headers[i].valid && matchMCPServersPrefix(headers[i].parts, name) {
+			s := i
+			j := i + 1
+			for j < len(lines) && !headers[j].valid {
+				j++
+			}
+			// Preserve comments & blank lines immediately preceding the next section header
+			// (e.g. "# my notes\n[tui]") because those belong to the next section.
+			trimEnd := j
+			if j < len(lines) {
+				for trimEnd > s+1 {
+					t := strings.TrimSpace(lines[trimEnd-1])
+					if t == "" || strings.HasPrefix(t, "#") {
+						trimEnd--
+					} else {
+						break
+					}
+				}
+			}
+			spans = append(spans, span{start: s, end: trimEnd})
+			i = j
+			continue
+		}
+		i++
+	}
+
+	if len(spans) == 0 {
+		return nil, false, fmt.Errorf("mcp_servers.%s is defined via an inline table or dotted key; please remove it manually", name)
 	}
 
 	var outLines []string
-	outLines = append(outLines, lines[:start]...)
-	// Trim trailing blank lines right before the removed section if we're at EOF
-	// or if the next section starts immediately.
-	for len(outLines) > 0 && strings.TrimSpace(outLines[len(outLines)-1]) == "" {
-		if end >= len(lines) {
-			outLines = outLines[:len(outLines)-1]
-		} else {
-			break
-		}
+	cursor := 0
+	for _, sp := range spans {
+		outLines = append(outLines, lines[cursor:sp.start]...)
+		cursor = sp.end
 	}
-	if end < len(lines) {
-		outLines = append(outLines, lines[end:]...)
+	outLines = append(outLines, lines[cursor:]...)
+
+	for len(outLines) > 0 && strings.TrimSpace(outLines[len(outLines)-1]) == "" {
+		outLines = outLines[:len(outLines)-1]
 	}
 
+	var out []byte
 	if len(outLines) == 0 {
-		return []byte(""), true, nil
+		out = []byte("")
+	} else {
+		out = []byte(strings.Join(outLines, "\n") + "\n")
 	}
-	out := strings.Join(outLines, "\n") + "\n"
-	return []byte(out), true, nil
+
+	if err := verifyTOMLStructuralPreservation(data, out, name); err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 func readTOMLEntry(data []byte, name string) (ServerEntry, bool, error) {
-	lines := splitLinesPreserve(data)
-	start, end, found := findTOMLSectionBounds(lines, name)
-	if !found {
-		return ServerEntry{}, false, nil
+	doc, err := parseTOMLSafe(data)
+	if err != nil {
+		return ServerEntry{}, false, err
 	}
-	var entry ServerEntry
-	for _, line := range lines[start+1 : end] {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		eq := strings.IndexByte(trimmed, '=')
-		if eq == -1 {
-			continue
-		}
-		key := strings.TrimSpace(trimmed[:eq])
-		val := strings.TrimSpace(trimmed[eq+1:])
-		switch key {
-		case "command":
-			s, _, err := parseTOMLString(val)
-			if err != nil {
-				return ServerEntry{}, true, fmt.Errorf("parse TOML command: %w", err)
-			}
-			entry.Command = s
-		case "args":
-			arr, err := parseTOMLStringArray(val)
-			if err != nil {
-				return ServerEntry{}, true, fmt.Errorf("parse TOML args: %w", err)
-			}
-			entry.Args = arr
-		}
-	}
-	return entry, true, nil
-}
-
-func parseTOMLString(s string) (string, string, error) {
-	s = strings.TrimSpace(s)
-	if len(s) == 0 {
-		return "", "", errors.New("empty string")
-	}
-	switch s[0] {
-	case '"':
-		var b strings.Builder
-		escaped := false
-		for i := 1; i < len(s); i++ {
-			c := s[i]
-			if escaped {
-				switch c {
-				case '\\', '"':
-					b.WriteByte(c)
-				case 't':
-					b.WriteByte('\t')
-				case 'n':
-					b.WriteByte('\n')
-				case 'r':
-					b.WriteByte('\r')
-				default:
-					b.WriteByte(c)
-				}
-				escaped = false
-				continue
-			}
-			if c == '\\' {
-				escaped = true
-				continue
-			}
-			if c == '"' {
-				return b.String(), s[i+1:], nil
-			}
-			b.WriteByte(c)
-		}
-		return "", "", errors.New("unterminated double-quoted TOML string")
-	case '\'':
-		end := strings.IndexByte(s[1:], '\'')
-		if end == -1 {
-			return "", "", errors.New("unterminated single-quoted TOML string")
-		}
-		return s[1 : 1+end], s[2+end:], nil
-	default:
-		return "", "", fmt.Errorf("expected quoted TOML string, got %q", s)
-	}
-}
-
-func parseTOMLStringArray(s string) ([]string, error) {
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "[") {
-		return nil, fmt.Errorf("expected '[' for TOML array, got %q", s)
-	}
-	rest := strings.TrimSpace(s[1:])
-	var result []string
-	for len(rest) > 0 {
-		if strings.HasPrefix(rest, "]") {
-			return result, nil
-		}
-		item, after, err := parseTOMLString(rest)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, item)
-		rest = strings.TrimSpace(after)
-		if strings.HasPrefix(rest, ",") {
-			rest = strings.TrimSpace(rest[1:])
-		} else if !strings.HasPrefix(rest, "]") {
-			return nil, fmt.Errorf("expected ',' or ']' in TOML array, got %q", rest)
-		}
-	}
-	return nil, errors.New("unterminated TOML array")
+	return extractTOMLServerEntry(doc, name)
 }

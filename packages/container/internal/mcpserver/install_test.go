@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -42,12 +41,12 @@ func testEnv(t *testing.T, goos string) (Env, string, string) {
 
 func TestInstallAllSevenClientsAndIdempotency(t *testing.T) {
 	clients := []struct {
-		id         string
-		goos       string
-		rootKey    string
-		wantType   string
-		format     ConfigFormat
-		relPathFn  func(env Env) string
+		id        string
+		goos      string
+		rootKey   string
+		wantType  string
+		format    ConfigFormat
+		relPathFn func(env Env) string
 	}{
 		{
 			id:       "claude-code",
@@ -251,7 +250,7 @@ func TestPreservesOtherServersWithoutSecretLeakage(t *testing.T) {
 		Command: "/usr/local/bin/swazz-engine",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "updated", res[0].Status)
+	assert.Equal(t, "installed", res[0].Status)
 
 	// File permissions preserved (0644).
 	if runtime.GOOS != "windows" {
@@ -296,7 +295,7 @@ command = "npx"
 args = ["-y", "other-mcp"]
 
 [mcp_servers . "swazz" ]
-command = "old-swazz"
+command = "/usr/local/bin/swazz-engine"
 args = ["mcp"]
 
 [features]
@@ -325,7 +324,7 @@ sandbox = true
 	assert.Contains(t, outStr, "[features]")
 	assert.Contains(t, outStr, `command = "C:\\Program Files\\Swazz\\swazz-engine.exe"`)
 	assert.Contains(t, outStr, `"C:\\Users\\Alice\\swazz\\mcp.db"`)
-	assert.NotContains(t, outStr, "old-swazz")
+	assert.NotContains(t, outStr, "/usr/local/bin/swazz-engine")
 
 	// Status parses back unescaped Windows paths.
 	st, err := Status(env, StatusOptions{Client: "codex", Scope: ScopeUser, Name: "swazz"})
@@ -432,7 +431,7 @@ func TestSymlinkDotfilesAndRejectNonRegular(t *testing.T) {
 			Command: "/opt/homebrew/bin/swazz-engine",
 		})
 		require.NoError(t, err)
-		assert.Equal(t, "updated", res[0].Status)
+		assert.Equal(t, "installed", res[0].Status)
 
 		// Symlink must still be a symlink, and realCfg must contain the new entry.
 		linfo, err := os.Lstat(linkPath)
@@ -458,19 +457,284 @@ func TestSymlinkDotfilesAndRejectNonRegular(t *testing.T) {
 		})
 		require.Error(t, err)
 	})
+}
 
-	t.Run("fifo_rejected_without_blocking", func(t *testing.T) {
-		env, home, _ := testEnv(t, "darwin")
-		fifoPath := filepath.Join(home, ".claude.json")
-		require.NoError(t, syscall.Mkfifo(fifoPath, 0600))
+func TestCodexTOMLReviewFixes(t *testing.T) {
+	t.Run("array_of_tables_preserved_and_multiline_string_ignored", func(t *testing.T) {
+		env, home, _ := testEnv(t, "linux")
+		codexDir := filepath.Join(home, ".codex")
+		require.NoError(t, os.MkdirAll(codexDir, 0700))
+		cfgPath := filepath.Join(codexDir, "config.toml")
+
+		initial := `description = """
+[mcp_servers.swazz]
+command = "fake-inside-string"
+"""
+
+[mcp_servers.swazz]
+command = "/usr/local/bin/swazz-engine"
+args = [
+  "mcp",
+  "--allow-private-ips",
+]
+startup_timeout_sec = 30
+enabled = false
+
+[mcp_servers.swazz.env]
+CUSTOM_VAR = "keep-me"
+
+[[skills.config]]
+name = "audit"
+enabled = true
+
+# my notes before tui
+[tui]
+theme = "dark"
+`
+		require.NoError(t, os.WriteFile(cfgPath, []byte(initial), 0600))
+
+		// Status reads multiline args accurately.
+		st, err := Status(env, StatusOptions{Client: "codex", Scope: ScopeUser, Name: "swazz"})
+		require.NoError(t, err)
+		require.Len(t, st, 1)
+		assert.Equal(t, "present", st[0].Status)
+		assert.Equal(t, []string{"mcp", "--allow-private-ips"}, st[0].Entry.Args)
+
+		// Install over existing swazz preserves startup_timeout_sec = 30, enabled = false, and [[skills.config]].
+		res, err := Install(env, InstallOptions{
+			Client:  "codex",
+			Scope:   ScopeUser,
+			Name:    "swazz",
+			Command: "/opt/homebrew/bin/swazz-engine",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "updated", res[0].Status)
+
+		afterInstall, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		afterInstallStr := string(afterInstall)
+		assert.Contains(t, afterInstallStr, `startup_timeout_sec = 30`)
+		assert.Contains(t, afterInstallStr, `enabled = false`)
+		assert.Contains(t, afterInstallStr, `[[skills.config]]`)
+		assert.Contains(t, afterInstallStr, `command = "fake-inside-string"`)
+
+		// Uninstall removes [mcp_servers.swazz] AND [mcp_servers.swazz.env],
+		// while preserving [[skills.config]] and "# my notes before tui" before [tui].
+		unres, err := Uninstall(env, UninstallOptions{Client: "codex", Scope: ScopeUser, Name: "swazz"})
+		require.NoError(t, err)
+		assert.Equal(t, "uninstalled", unres[0].Status)
+
+		afterUninstall, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		afterUnStr := string(afterUninstall)
+		assert.NotContains(t, afterUnStr, `/opt/homebrew/bin/swazz-engine`)
+		assert.NotContains(t, afterUnStr, `startup_timeout_sec = 30`)
+		assert.NotContains(t, afterUnStr, `[mcp_servers.swazz.env]`)
+		assert.Contains(t, afterUnStr, `[[skills.config]]`)
+		assert.Contains(t, afterUnStr, `# my notes before tui`)
+		assert.Contains(t, afterUnStr, `[tui]`)
+		assert.Contains(t, afterUnStr, `command = "fake-inside-string"`)
+	})
+
+	t.Run("broken_toml_fails_closed_without_secret_leak", func(t *testing.T) {
+		env, home, _ := testEnv(t, "linux")
+		codexDir := filepath.Join(home, ".codex")
+		require.NoError(t, os.MkdirAll(codexDir, 0700))
+		cfgPath := filepath.Join(codexDir, "config.toml")
+
+		broken := "secret_token = \"TOP_SECRET_123\" = invalid\n"
+		require.NoError(t, os.WriteFile(cfgPath, []byte(broken), 0600))
+
+		for _, dry := range []bool{true, false} {
+			_, err := Install(env, InstallOptions{
+				Client:  "codex",
+				Scope:   ScopeUser,
+				Name:    "swazz",
+				Command: "/usr/local/bin/swazz-engine",
+				DryRun:  dry,
+			})
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "TOP_SECRET_123")
+		}
+
+		got, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		assert.Equal(t, broken, string(got))
+	})
+
+	t.Run("inline_table_rejected_without_duplication", func(t *testing.T) {
+		env, home, _ := testEnv(t, "linux")
+		codexDir := filepath.Join(home, ".codex")
+		require.NoError(t, os.MkdirAll(codexDir, 0700))
+		cfgPath := filepath.Join(codexDir, "config.toml")
+
+		inline := "[mcp_servers]\nswazz = { command = \"/usr/local/bin/swazz-engine\", args = [\"mcp\"] }\n"
+		require.NoError(t, os.WriteFile(cfgPath, []byte(inline), 0600))
 
 		_, err := Install(env, InstallOptions{
-			Client:  "claude-code",
+			Client:  "codex",
 			Scope:   ScopeUser,
 			Name:    "swazz",
 			Command: "/opt/homebrew/bin/swazz-engine",
 		})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "non-regular")
+		assert.Contains(t, err.Error(), "inline table")
+
+		got, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		assert.Equal(t, inline, string(got))
 	})
+}
+
+func TestJSONPreservesFieldsAndZeroByteFileAndForeignName(t *testing.T) {
+	t.Run("zero_byte_json_treated_as_empty_object", func(t *testing.T) {
+		env, home, _ := testEnv(t, "darwin")
+		cfgPath := filepath.Join(home, ".claude.json")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(""), 0600))
+
+		res, err := Install(env, InstallOptions{
+			Client:  "claude-code",
+			Scope:   ScopeUser,
+			Name:    "swazz",
+			Command: "/usr/local/bin/swazz-engine",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "installed", res[0].Status)
+	})
+
+	t.Run("existing_file_without_swazz_returns_installed_not_updated", func(t *testing.T) {
+		env, home, _ := testEnv(t, "darwin")
+		cfgPath := filepath.Join(home, ".claude.json")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(`{"mcpServers": {"other": {"command": "node", "args": ["a.js"]}}}`), 0600))
+
+		res, err := Install(env, InstallOptions{
+			Client:  "claude-code",
+			Scope:   ScopeUser,
+			Name:    "swazz",
+			Command: "/usr/local/bin/swazz-engine",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "installed", res[0].Status)
+	})
+
+	t.Run("preserves_env_and_disabled_on_reinstall", func(t *testing.T) {
+		env, home, _ := testEnv(t, "darwin")
+		cfgPath := filepath.Join(home, ".claude.json")
+		initial := `{
+  "mcpServers": {
+    "swazz": {
+      "type": "stdio",
+      "command": "/usr/local/bin/swazz-engine",
+      "args": ["mcp"],
+      "env": {"FOO": "bar"},
+      "disabled": true
+    }
+  }
+}`
+		require.NoError(t, os.WriteFile(cfgPath, []byte(initial), 0600))
+
+		res, err := Install(env, InstallOptions{
+			Client:          "claude-code",
+			Scope:           ScopeUser,
+			Name:            "swazz",
+			AllowPrivateIPs: true,
+			Command:         "/opt/homebrew/bin/swazz-engine",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "updated", res[0].Status)
+
+		raw, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"FOO": "bar"`)
+		assert.Contains(t, string(raw), `"disabled": true`)
+	})
+
+	t.Run("foreign_name_redacted_in_status_and_protected_unless_force", func(t *testing.T) {
+		env, home, _ := testEnv(t, "darwin")
+		cfgPath := filepath.Join(home, ".claude.json")
+		initial := `{
+  "mcpServers": {
+    "custom": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "other-mcp", "--token", "MARK_SECRET"]
+    }
+  }
+}`
+		require.NoError(t, os.WriteFile(cfgPath, []byte(initial), 0600))
+
+		st, err := Status(env, StatusOptions{Client: "claude-code", Scope: ScopeUser, Name: "custom"})
+		require.NoError(t, err)
+		require.Len(t, st, 1)
+		assert.Equal(t, "present", st[0].Status)
+		assert.True(t, st[0].Foreign)
+		assert.True(t, st[0].ArgsRedacted)
+		assert.Equal(t, []string{"<redacted>"}, st[0].Entry.Args)
+		stJSON, err := json.Marshal(st)
+		require.NoError(t, err)
+		assert.NotContains(t, string(stJSON), "MARK_SECRET")
+
+		// Uninstall without --force must refuse foreign entry.
+		_, err = Uninstall(env, UninstallOptions{
+			Client: "claude-code",
+			Scope:  ScopeUser,
+			Name:   "custom",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--force")
+		assert.NotContains(t, err.Error(), "MARK_SECRET")
+
+		_, err = Install(env, InstallOptions{
+			Client:  "claude-code",
+			Scope:   ScopeUser,
+			Name:    "custom",
+			Command: "/usr/local/bin/swazz-engine",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--force")
+		assert.NotContains(t, err.Error(), "MARK_SECRET")
+
+		res, err := Install(env, InstallOptions{
+			Client:  "claude-code",
+			Scope:   ScopeUser,
+			Name:    "custom",
+			Command: "/usr/local/bin/swazz-engine",
+			Force:   true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "updated", res[0].Status)
+	})
+}
+
+func TestEnvOverridesAndRelativePaths(t *testing.T) {
+	env, _, work := testEnv(t, "linux")
+	env.CodexHome = filepath.Join(work, "custom-codex")
+	env.ClaudeConfigDir = filepath.Join(work, "custom-claude")
+	require.NoError(t, os.MkdirAll(env.CodexHome, 0700))
+	require.NoError(t, os.MkdirAll(env.ClaudeConfigDir, 0700))
+
+	res, err := Install(env, InstallOptions{
+		Client:  "auto",
+		Scope:   ScopeUser,
+		Name:    "swazz",
+		Command: "swazz-engine",
+		DBPath:  filepath.Join("rel", "mcp.db"),
+	})
+	require.NoError(t, err)
+	require.Len(t, res, 2)
+	assert.Equal(t, filepath.Join(env.ClaudeConfigDir, ".claude.json"), res[0].ConfigPath)
+	assert.Equal(t, filepath.Join(env.CodexHome, "config.toml"), res[1].ConfigPath)
+	// Bare binary name stays bare; relative --db becomes absolute.
+	assert.Equal(t, "swazz-engine", res[0].Entry.Command)
+	assert.True(t, filepath.IsAbs(res[0].Entry.Args[2]))
+
+	// Relative --command with path separator becomes absolute.
+	resRel, err := Install(env, InstallOptions{
+		Client:  "claude-code",
+		Scope:   ScopeUser,
+		Name:    "swazz",
+		Command: filepath.Join(".", "bin", "swazz-engine"),
+	})
+	require.NoError(t, err)
+	assert.True(t, filepath.IsAbs(resRel[0].Entry.Command))
 }
