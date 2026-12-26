@@ -7,10 +7,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,10 +24,216 @@ import (
 )
 
 func runMCPServer(args []string) {
-	if err := runMCPServerErr(args); err != nil {
+	if err := runMCPCommand(args, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func runMCPCommand(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 {
+		first := args[0]
+		if first == "-h" || first == "--help" {
+			printMCPHelp(stdout)
+			return nil
+		}
+		if !strings.HasPrefix(first, "-") {
+			switch first {
+			case "install":
+				return runMCPInstall(args[1:], stdout, stderr)
+			case "uninstall":
+				return runMCPUninstall(args[1:], stdout, stderr)
+			case "status":
+				return runMCPStatus(args[1:], stdout, stderr)
+			case "help":
+				printMCPHelp(stdout)
+				return nil
+			default:
+				return fmt.Errorf("unknown mcp subcommand %q (expected install, uninstall, status, or help)", first)
+			}
+		}
+	}
+	return runMCPServerErr(args)
+}
+
+func printMCPHelp(w io.Writer) {
+	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "  swazz-engine mcp [server-flags]        Start local stdio MCP server (default)")
+	fmt.Fprintln(w, "  swazz-engine mcp install [flags]       Register swazz in AI client MCP configs")
+	fmt.Fprintln(w, "  swazz-engine mcp uninstall [flags]     Remove swazz from AI client MCP configs")
+	fmt.Fprintln(w, "  swazz-engine mcp status [flags]        Show swazz MCP registration status")
+	fmt.Fprintln(w, "  swazz-engine mcp help                  Show this help message")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Supported clients (--client):")
+	fmt.Fprintln(w, "  claude-code, claude-desktop, cursor, antigravity, windsurf, vscode, codex")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Examples:")
+	fmt.Fprintln(w, "  swazz-engine mcp install")
+	fmt.Fprintln(w, "  swazz-engine mcp install --client cursor --allow-private-ips")
+	fmt.Fprintln(w, "  swazz-engine mcp install --scope project --dry-run")
+	fmt.Fprintln(w, "  swazz-engine mcp status --json")
+	fmt.Fprintln(w, "  swazz-engine mcp uninstall --client claude-code")
+}
+
+func runMCPInstall(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("mcp install", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	client := flags.String("client", "auto", "Target client (auto, claude-code, claude-desktop, cursor, antigravity, windsurf, vscode, codex)")
+	scope := flags.String("scope", "user", "Config scope: user or project")
+	name := flags.String("name", "swazz", "Server entry name (^[a-zA-Z0-9_-]{1,64}$)")
+	allowPrivateIPs := flags.Bool("allow-private-ips", false, "Include --allow-private-ips in server args")
+	dbPath := flags.String("db", "", "Include --db <path> in server args")
+	enableWAFCheck := flags.Bool("enable-waf-check", false, "Include --enable-waf-check in server args")
+	commandOverride := flags.String("command", "", "Override executable path written to client config")
+	dryRun := flags.Bool("dry-run", false, "Preview changes without modifying any files")
+	jsonOut := flags.Bool("json", false, "Output result as JSON")
+
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(flags.Args(), " "))
+	}
+
+	cmdPath, warn, err := mcpserver.ResolveCommandPath(*commandOverride)
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		fmt.Fprintln(stderr, warn)
+	}
+
+	env, err := mcpserver.DefaultEnv()
+	if err != nil {
+		return err
+	}
+
+	results, runErr := mcpserver.Install(env, mcpserver.InstallOptions{
+		Client:          *client,
+		Scope:           mcpserver.Scope(*scope),
+		Name:            *name,
+		AllowPrivateIPs: *allowPrivateIPs,
+		DBPath:          *dbPath,
+		EnableWAFCheck:  *enableWAFCheck,
+		Command:         cmdPath,
+		DryRun:          *dryRun,
+	})
+	if len(results) > 0 {
+		if err := renderMCPActionResults(stdout, "install", *name, *dryRun, *jsonOut, results); err != nil {
+			return err
+		}
+	}
+	return runErr
+}
+
+func runMCPUninstall(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("mcp uninstall", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	client := flags.String("client", "auto", "Target client (auto, claude-code, claude-desktop, cursor, antigravity, windsurf, vscode, codex)")
+	scope := flags.String("scope", "user", "Config scope: user or project")
+	name := flags.String("name", "swazz", "Server entry name (^[a-zA-Z0-9_-]{1,64}$)")
+	dryRun := flags.Bool("dry-run", false, "Preview changes without modifying any files")
+	jsonOut := flags.Bool("json", false, "Output result as JSON")
+
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(flags.Args(), " "))
+	}
+
+	env, err := mcpserver.DefaultEnv()
+	if err != nil {
+		return err
+	}
+
+	results, runErr := mcpserver.Uninstall(env, mcpserver.UninstallOptions{
+		Client: *client,
+		Scope:  mcpserver.Scope(*scope),
+		Name:   *name,
+		DryRun: *dryRun,
+	})
+	if err := renderMCPActionResults(stdout, "uninstall", *name, *dryRun, *jsonOut, results); err != nil {
+		return err
+	}
+	return runErr
+}
+
+func runMCPStatus(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("mcp status", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	client := flags.String("client", "all", "Target client (all, auto, claude-code, claude-desktop, cursor, antigravity, windsurf, vscode, codex)")
+	scope := flags.String("scope", "all", "Config scope: user, project, or all")
+	name := flags.String("name", "swazz", "Server entry name (^[a-zA-Z0-9_-]{1,64}$)")
+	jsonOut := flags.Bool("json", false, "Output result as JSON")
+
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(flags.Args(), " "))
+	}
+
+	env, err := mcpserver.DefaultEnv()
+	if err != nil {
+		return err
+	}
+
+	results, runErr := mcpserver.Status(env, mcpserver.StatusOptions{
+		Client: *client,
+		Scope:  mcpserver.Scope(*scope),
+		Name:   *name,
+	})
+	if len(results) > 0 {
+		if err := renderMCPActionResults(stdout, "status", *name, false, *jsonOut, results); err != nil {
+			return err
+		}
+	}
+	return runErr
+}
+
+type mcpActionOutput struct {
+	Action     string                         `json:"action"`
+	ServerName string                         `json:"server_name"`
+	DryRun     bool                           `json:"dry_run,omitempty"`
+	Results    []mcpserver.ClientActionResult `json:"results"`
+}
+
+func renderMCPActionResults(w io.Writer, action, name string, dryRun, jsonOut bool, results []mcpserver.ClientActionResult) error {
+	if jsonOut {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(mcpActionOutput{
+			Action:     action,
+			ServerName: name,
+			DryRun:     dryRun,
+			Results:    results,
+		})
+	}
+	if len(results) == 0 {
+		fmt.Fprintf(w, "No matching %s targets for %q.\n", action, name)
+		return nil
+	}
+	for _, r := range results {
+		fmt.Fprintf(w, "[%s] %s (%s) -> %s", r.Status, r.Client, r.Scope, r.ConfigPath)
+		if r.Entry != nil {
+			fmt.Fprintf(w, " | %s %s", r.Entry.Command, strings.Join(r.Entry.Args, " "))
+		}
+		if r.Error != "" {
+			fmt.Fprintf(w, " | error: %s", r.Error)
+		}
+		fmt.Fprintln(w)
+	}
+	return nil
 }
 
 func runMCPServerErr(args []string) error {
@@ -49,7 +259,13 @@ func runMCPServerErr(args []string) error {
 	logLevel := flags.String("log-level", "info", "Log level: debug, info, warn, error")
 
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments for 'mcp': %s", strings.Join(flags.Args(), " "))
 	}
 
 	if *maxConcurrentScans < 1 || *maxConcurrentScans > 4 {
