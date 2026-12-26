@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -75,7 +77,7 @@ func (r *Runner) proxiedClient() *http.Client {
 		var targets *publicTargets
 		if len(trusted) > 0 {
 			transport.DialContext = trustedProxyDial(transport.DialContext, r.client.Timeout, trusted)
-			targets = &publicTargets{}
+			targets = &publicTargets{label: "trusted proxy"}
 		}
 
 		transport.Proxy = func(req *http.Request) (*url.URL, error) {
@@ -130,6 +132,7 @@ const (
 // proxy nothing else would. Proxies that are not trusted are dialed through the guard, which
 // refuses one at a private address, and their requests are left as they were.
 type publicTargets struct {
+	label   string
 	mu      sync.Mutex
 	checked map[string]targetCheck
 }
@@ -153,7 +156,11 @@ func (p *publicTargets) check(req *http.Request, proxy *url.URL) error {
 	}
 	for _, host := range hosts {
 		if err := p.checkHost(req.Context(), host); err != nil {
-			return fmt.Errorf("target %s through trusted proxy: %w", host, err)
+			via := p.label
+			if via == "" {
+				via = "proxy"
+			}
+			return fmt.Errorf("target %s through %s: %w", host, via, err)
 		}
 	}
 	return nil
@@ -169,6 +176,9 @@ func (p *publicTargets) checkHost(ctx context.Context, host string) error {
 		if ascii, err = idna.Lookup.ToASCII(host); err != nil {
 			return fmt.Errorf("%w: invalid host name", security.ErrSSRFBlocked)
 		}
+	}
+	if isNonStandardNumericIPv4(ascii) {
+		return fmt.Errorf("%w: non-standard numeric IPv4 host", security.ErrSSRFBlocked)
 	}
 	now := time.Now()
 	p.mu.Lock()
@@ -193,6 +203,32 @@ func (p *publicTargets) checkHost(ctx context.Context, host string) error {
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func isNonStandardNumericIPv4(host string) bool {
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(trimmed); err == nil {
+		return false
+	}
+	lastLabel := trimmed
+	if idx := strings.LastIndexByte(trimmed, '.'); idx >= 0 {
+		lastLabel = trimmed[idx+1:]
+	}
+	if lastLabel == "" {
+		return false
+	}
+	if strings.HasPrefix(lastLabel, "0x") || strings.HasPrefix(lastLabel, "0X") {
+		return true
+	}
+	for i := 0; i < len(lastLabel); i++ {
+		if lastLabel[i] < '0' || lastLabel[i] > '9' {
 			return false
 		}
 	}

@@ -28,17 +28,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var (
+	buildBinOnce sync.Once
+	builtBinPath string
+	builtBinErr  error
+)
+
 func buildSwazzEngineBinary(t *testing.T) string {
 	t.Helper()
-	binName := "swazz-engine"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	binPath := filepath.Join(t.TempDir(), binName)
-	cmd := exec.Command("go", "build", "-o", binPath, ".") // #nosec G204 -- test binary build in temp dir
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "go build failed: %s", string(out))
-	return binPath
+	buildBinOnce.Do(func() {
+		tmpDir, err := os.MkdirTemp("", "swazz-mcp-e2e-*")
+		if err != nil {
+			builtBinErr = err
+			return
+		}
+		binName := "swazz-engine"
+		if runtime.GOOS == "windows" {
+			binName += ".exe"
+		}
+		binPath := filepath.Join(tmpDir, binName)
+		cmd := exec.Command("go", "build", "-o", binPath, ".") // #nosec G204 -- test binary build in temp dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			builtBinErr = fmt.Errorf("go build failed: %w\n%s", err, string(out))
+			return
+		}
+		builtBinPath = binPath
+	})
+	require.NoError(t, builtBinErr)
+	return builtBinPath
 }
 
 type syncBuffer struct {
@@ -59,12 +77,13 @@ func (s *syncBuffer) String() string {
 }
 
 type mcpSubprocess struct {
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	linesCh  chan []byte
-	readErr  chan error
-	stderr   *syncBuffer
-	closedIn bool
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	linesCh   chan []byte
+	readDone  chan struct{}
+	stdoutErr error
+	stderr    *syncBuffer
+	closedIn  bool
 }
 
 func startMCPSubprocess(t *testing.T, binPath string, args ...string) *mcpSubprocess {
@@ -92,8 +111,16 @@ func startMCPSubprocess(t *testing.T, binPath string, args ...string) *mcpSubpro
 	require.NoError(t, cmd.Start())
 
 	linesCh := make(chan []byte, 32)
-	readErr := make(chan error, 1)
+	readDone := make(chan struct{})
+	p := &mcpSubprocess{
+		cmd:      cmd,
+		stdin:    stdin,
+		linesCh:  linesCh,
+		readDone: readDone,
+		stderr:   stderr,
+	}
 	go func() {
+		defer close(readDone)
 		defer close(linesCh)
 		scanner := bufio.NewScanner(stdout)
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -102,25 +129,17 @@ func startMCPSubprocess(t *testing.T, binPath string, args ...string) *mcpSubpro
 			// Every single stdout line must be valid JSON-RPC 2.0 (no BSL banner or logs).
 			var obj map[string]any
 			if err := json.Unmarshal(line, &obj); err != nil {
-				readErr <- fmt.Errorf("non-JSON stdout line %q: %w", string(line), err)
+				p.stdoutErr = fmt.Errorf("non-JSON stdout line %q: %w", string(line), err)
 				return
 			}
 			if obj["jsonrpc"] != "2.0" {
-				readErr <- fmt.Errorf("stdout line missing jsonrpc=2.0: %s", string(line))
+				p.stdoutErr = fmt.Errorf("stdout line missing jsonrpc=2.0: %s", string(line))
 				return
 			}
 			linesCh <- line
 		}
-		readErr <- scanner.Err()
+		p.stdoutErr = scanner.Err()
 	}()
-
-	p := &mcpSubprocess{
-		cmd:     cmd,
-		stdin:   stdin,
-		linesCh: linesCh,
-		readErr: readErr,
-		stderr:  stderr,
-	}
 	t.Cleanup(func() {
 		if !p.closedIn {
 			_ = p.stdin.Close()
@@ -148,7 +167,11 @@ func (p *mcpSubprocess) call(t *testing.T, id int, method string, params any) ma
 
 	select {
 	case line, ok := <-p.linesCh:
-		require.True(t, ok, "stdout closed unexpectedly; stderr: %s", p.stderr.String())
+		if !ok {
+			<-p.readDone
+			require.NoError(t, p.stdoutErr, "stdout validation error; stderr: %s", p.stderr.String())
+			t.Fatalf("stdout closed unexpectedly; stderr: %s", p.stderr.String())
+		}
 		var resp map[string]any
 		require.NoError(t, json.Unmarshal(line, &resp))
 		return resp
@@ -202,7 +225,8 @@ func (p *mcpSubprocess) closeAndWait(t *testing.T) {
 	// Drain any remaining stdout lines (all validated as JSON-RPC 2.0 by reader goroutine).
 	for range p.linesCh {
 	}
-	require.NoError(t, <-p.readErr, "stdout validation error")
+	<-p.readDone
+	require.NoError(t, p.stdoutErr, "stdout validation error")
 	require.NoError(t, p.cmd.Wait(), "process exited with error; stderr: %s", p.stderr.String())
 }
 
@@ -266,7 +290,7 @@ func TestMCPCommand_E2E_Subprocess(t *testing.T) {
 	for i := 0; i < 120; i++ {
 		st := proc.callTool(t, 10+i, "swazz_scan_status", map[string]any{"run_id": runID})
 		status, _ = st["status"].(string)
-		if status == "completed" || status == "failed" || status == "stopped" {
+		if status == "completed" || status == "failed" || status == "stopped" || status == "timed_out" {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -362,14 +386,26 @@ func TestMCPCommand_E2E_SSRFBlockedWithoutAllowPrivateIPs(t *testing.T) {
 	runID, _ := startRes["run_id"].(string)
 	require.NotEmpty(t, runID)
 
+	var finalStatus map[string]any
+	var status string
 	for i := 0; i < 100; i++ {
 		st := proc.callTool(t, 10+i, "swazz_scan_status", map[string]any{"run_id": runID})
-		status, _ := st["status"].(string)
-		if status == "completed" || status == "failed" || status == "stopped" {
+		finalStatus = st
+		status, _ = st["status"].(string)
+		if status == "completed" || status == "failed" || status == "stopped" || status == "timed_out" {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	assert.Contains(t, []string{"completed", "failed", "timed_out"}, status)
 	assert.EqualValues(t, 0, hits.Load(), "expected SSRF policy to block loopback target")
+
+	exRes := proc.callTool(t, 200, "swazz_exchanges_query", map[string]any{"run_id": runID, "limit": 10})
+	exJSON, err := json.Marshal(exRes)
+	require.NoError(t, err)
+	statusJSON, err := json.Marshal(finalStatus)
+	require.NoError(t, err)
+	combined := string(statusJSON) + string(exJSON)
+	assert.Contains(t, combined, "SSRF", "expected explicit SSRF block indicator in scan status or exchanges: status=%s exchanges=%s", string(statusJSON), string(exJSON))
 	proc.closeAndWait(t)
 }
