@@ -82,8 +82,11 @@ Swazz is divided into multiple packages across the stack. The coverage is contin
 Install the CLI and runner engine via [Homebrew](https://brew.sh) on macOS (Apple Silicon and Intel) and Linux (`amd64` and `arm64`):
 ```bash
 brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+brew trust --formula sech0us3/swazz/swazz
 brew install swazz
 ```
+Homebrew requires explicit trust for third-party taps (Tap Trust) before installing formulas from them. To trust the entire tap instead of just the `swazz` formula, run `brew trust sech0us3/swazz` in place of `brew trust --formula sech0us3/swazz/swazz`.
+
 This installs `swazz-engine` and creates a `swazz` symlink. To update to a newer release:
 ```bash
 brew upgrade swazz
