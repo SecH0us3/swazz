@@ -27,7 +27,7 @@ flowchart LR
    # Auto-detect installed clients (user scope)
    swazz-engine mcp install
    ```
-   For localhost or private LAN targets only (`--allow-private-ips` disables SSRF protection for loopback and private network ranges; omit it for public APIs):
+   For localhost or private LAN targets only (`--allow-private-ips` disables SSRF protection for loopback, private LAN, and cloud metadata ranges; omit it for public APIs):
    ```bash
    swazz-engine mcp install --allow-private-ips
    ```

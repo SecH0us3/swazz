@@ -1744,6 +1744,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 0.5rem;
 }
 
 .code-header-spaced {
@@ -1759,6 +1760,8 @@
     font-size: 0.75rem;
     font-weight: 600;
     cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: var(--transition-smooth);
 }
 

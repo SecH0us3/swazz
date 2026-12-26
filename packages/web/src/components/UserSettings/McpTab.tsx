@@ -86,7 +86,7 @@ export function McpTab() {
                     </div>
                     <pre className="log-payload-preview mcp-local-code">{LOCAL_MCP_INSTALL_PRIVATE_CMD}</pre>
                     <p className="mcp-local-risk-note">
-                        <code>--allow-private-ips</code> disables SSRF protection for localhost and private LAN ranges — omit it when scanning public APIs.
+                        <code>--allow-private-ips</code> disables SSRF protection for localhost, private LAN, and cloud metadata ranges — omit it when scanning public APIs.
                     </p>
                 </div>
 

@@ -99,6 +99,7 @@ const MCP_CLIENTS = [
 ] as const;
 
 const CLI_QUICKSTART_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz
+swazz-engine wizard
 swazz-engine start --config swazz.config.json`;
 
 const MCP_INSTALL_STEP1_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
@@ -1187,7 +1188,7 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                             <pre className="code-terminal mcp-step-code"><HighlightedCode code={MCP_INSTALL_STEP2_PRIVATE_CMD} language="bash" /></pre>
                         </div>
                         <p className="mcp-step-risk-note">
-                            <code>--allow-private-ips</code> disables SSRF protection for localhost and private LAN ranges — omit it when scanning public APIs.
+                            <code>--allow-private-ips</code> disables SSRF protection for localhost, private LAN, and cloud metadata ranges — omit it when scanning public APIs.
                         </p>
                         <p className="mcp-step-note">
                             Restart your AI client (if already running) to pick up the new MCP server. Preview changes with <code>--dry-run</code>, inspect with <code>swazz-engine mcp status</code>, or remove with <code>swazz-engine mcp uninstall</code>.

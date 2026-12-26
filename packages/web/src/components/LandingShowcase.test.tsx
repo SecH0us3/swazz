@@ -403,7 +403,7 @@ describe('LandingShowcase Component', () => {
         expect(screen.getByText(/~\/\.swazz\/mcp-runs\.db/)).toBeDefined();
         expect(mcpSection?.textContent).toContain('swazz-engine mcp install');
         expect(mcpSection?.textContent).toContain('swazz-engine mcp install --allow-private-ips');
-        expect(mcpSection?.textContent).toContain('disables SSRF protection for localhost and private LAN ranges');
+        expect(mcpSection?.textContent).toContain('disables SSRF protection for localhost, private LAN, and cloud metadata ranges');
         expect(mcpSection?.textContent).toContain('Restart your AI client (if already running) to pick up the new MCP server.');
         expect(mcpSection?.textContent).toContain('in Claude Desktop, pass an absolute file path instead.');
         expect(screen.getByText(/--dry-run/)).toBeDefined();
@@ -455,13 +455,14 @@ describe('LandingShowcase Component', () => {
         expect(screen.getByText(/Install Native Go Scanner & Run Instant Scan/i)).toBeDefined();
         const solutionsSection = document.getElementById('solutions');
         expect(solutionsSection?.textContent).toContain('brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz');
+        expect(solutionsSection?.textContent).toContain('swazz-engine wizard');
         expect(solutionsSection?.textContent).toContain('swazz-engine start --config swazz.config.json');
         expect(solutionsSection?.textContent).not.toContain('install.sh');
         expect(solutionsSection?.textContent).not.toContain('swazz scan');
 
         fireEvent.click(screen.getByText('Copy'));
         expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz\nswazz-engine start --config swazz.config.json'
+            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz\nswazz-engine wizard\nswazz-engine start --config swazz.config.json'
         );
     });
 
