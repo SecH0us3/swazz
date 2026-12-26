@@ -26,6 +26,19 @@ func NewSemanticPlanner(gatewayURL, cfAigToken, apiKey string) *SemanticPlanner 
 	}
 }
 
+func NewSemanticPlannerWithSSRF(gatewayURL, cfAigToken, apiKey string, allowPrivateIPs bool) *SemanticPlanner {
+	return &SemanticPlanner{
+		client: NewGatewayClientWithSSRF(gatewayURL, cfAigToken, apiKey, allowPrivateIPs),
+	}
+}
+
+// CloseIdleConnections closes any idle connections on the underlying gateway client.
+func (p *SemanticPlanner) CloseIdleConnections() {
+	if p != nil && p.client != nil {
+		p.client.CloseIdleConnections()
+	}
+}
+
 // ExtractSemanticFormats scans a swagger Config for parameter formats and semantic types.
 func (p *SemanticPlanner) ExtractSemanticFormats(cfg *swagger.Config) map[string]string {
 	result := make(map[string]string)

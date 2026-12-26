@@ -325,6 +325,7 @@ func (r *Runner) RunAuthSequence(ctx context.Context) error {
 	r.config.Cookies = cookies
 	r.authIssued = issued
 	r.configMu.Unlock()
+	r.authVersion.Add(1)
 
 	if r.config.MCPServer != nil {
 		if cli, err := mcp.NewClientFromConfig(

@@ -28,7 +28,8 @@ func (r *Runner) runPreScanLLM(ctx context.Context) {
 		googleKey = os.Getenv("OPENAI_API_KEY")
 	}
 
-	planner := ai.NewSemanticPlanner(r.config.Settings.AIGatewayURL, r.config.Settings.CFAigToken, googleKey)
+	planner := ai.NewSemanticPlannerWithSSRF(r.config.Settings.AIGatewayURL, r.config.Settings.CFAigToken, googleKey, r.config.Security.AllowPrivateIPs)
+	defer planner.CloseIdleConnections()
 
 	var summaryBuilder strings.Builder
 	for _, ep := range r.config.Endpoints {

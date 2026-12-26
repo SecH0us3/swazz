@@ -20,7 +20,8 @@ func (r *Runner) runPreScanWAFCheck(ctx context.Context) {
 	timeoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	client := wafcheck.NewClient(r.config.Settings.WAFCheckEndpoint)
+	client := wafcheck.NewClientWithSSRF(r.config.Settings.WAFCheckEndpoint, r.config.Security.AllowPrivateIPs)
+	defer client.CloseIdleConnections()
 	result, err := client.Detect(timeoutCtx, r.config.BaseURL)
 	if err != nil {
 		r.logWarn("[WAF] ⚠️ WAF check failed: %v", err)

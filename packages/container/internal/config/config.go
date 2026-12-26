@@ -107,7 +107,28 @@ func (c *CliConfig) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
+// BuildOptions controls local-file and spec-loading behavior for BuildRunnerConfigWithOptions.
+type BuildOptions struct {
+	// StrictLocalFiles enforces regular-file checks and size caps on local spec/proto reads (used in MCP mode).
+	StrictLocalFiles bool
+	// MaxLocalFileBytes overrides MaxLocalSpecBytes when StrictLocalFiles is true.
+	MaxLocalFileBytes int64
+}
+
 func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
+	return BuildRunnerConfigWithOptions(context.Background(), cliCfg, BuildOptions{})
+}
+
+// BuildRunnerConfigWithContext validates cliCfg and fetches remote/local specs using ctx.
+func BuildRunnerConfigWithContext(ctx context.Context, cliCfg *CliConfig) (*swagger.Config, error) {
+	return BuildRunnerConfigWithOptions(ctx, cliCfg, BuildOptions{})
+}
+
+// BuildRunnerConfigWithOptions validates cliCfg and fetches remote/local specs using ctx and opts.
+func BuildRunnerConfigWithOptions(ctx context.Context, cliCfg *CliConfig, opts BuildOptions) (*swagger.Config, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if safenet.AllowLocalNetwork {
 		cliCfg.Security.AllowPrivateIPs = true
 	}
@@ -256,7 +277,7 @@ func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
 
 				if swagger.IsGRPCURL(urlStr) {
 					isTLS := strings.HasPrefix(strings.ToLower(urlStr), "grpcs://")
-					grpcCtx, grpcCancel := context.WithTimeout(context.Background(), 10*time.Second)
+					grpcCtx, grpcCancel := context.WithTimeout(ctx, 10*time.Second)
 					defer grpcCancel()
 					parsedGRPC, errGRPC := grpc.DiscoverViaReflection(grpcCtx, urlStr, isTLS, headersCopy, cliCfg.Security.AllowPrivateIPs)
 					if errGRPC == nil {
@@ -272,6 +293,42 @@ func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
 				}
 
 				if strings.HasSuffix(strings.ToLower(urlStr), ".proto") {
+					if strings.HasPrefix(urlStr, "http://") || strings.HasPrefix(urlStr, "https://") {
+						specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs, opts)
+						if fetchErr != nil {
+							resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, fetchErr)}
+							return
+						}
+						parsedProtoBytes, errBytes := proto.ParseProtoBytes(urlStr, specRaw, cliCfg.BaseURL)
+						if errBytes != nil {
+							resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, errBytes)}
+							return
+						}
+						resChan <- specResult{
+							urlStr:    urlStr,
+							endpoints: parsedProtoBytes.Endpoints,
+							basePath:  parsedProtoBytes.BasePath,
+						}
+						return
+					}
+					if opts.StrictLocalFiles {
+						rawProto, readErr := ReadRegularFileLimited(urlStr, opts.MaxLocalFileBytes)
+						if readErr != nil {
+							resChan <- specResult{err: fmt.Errorf("failed to read proto file (%s): %w", urlStr, readErr)}
+							return
+						}
+						parsedProto, errProto := proto.ParseProtoBytes(urlStr, rawProto, cliCfg.BaseURL)
+						if errProto != nil {
+							resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, errProto)}
+							return
+						}
+						resChan <- specResult{
+							urlStr:    urlStr,
+							endpoints: parsedProto.Endpoints,
+							basePath:  parsedProto.BasePath,
+						}
+						return
+					}
 					parsedProto, errProto := proto.ParseProtoFile(urlStr, cliCfg.BaseURL)
 					if errProto == nil {
 						resChan <- specResult{
@@ -281,24 +338,11 @@ func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
 						}
 						return
 					}
-					if strings.HasPrefix(urlStr, "http://") || strings.HasPrefix(urlStr, "https://") {
-						specRaw, fetchErr := fetchSpec(urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs)
-						if fetchErr == nil {
-							if parsedProtoBytes, errBytes := proto.ParseProtoBytes(urlStr, specRaw, cliCfg.BaseURL); errBytes == nil {
-								resChan <- specResult{
-									urlStr:    urlStr,
-									endpoints: parsedProtoBytes.Endpoints,
-									basePath:  parsedProtoBytes.BasePath,
-								}
-								return
-							}
-						}
-					}
 					resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, errProto)}
 					return
 				}
 
-				specRaw, fetchErr := fetchSpec(urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs)
+				specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs, opts)
 
 				var parsed *swagger.ParseResult
 				var parseErr error
@@ -363,8 +407,12 @@ func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
 
 				// Trigger MCP probe if fetching failed OR parsing failed
 				if fetchErr != nil || parseErr != nil {
+					if ctx.Err() != nil {
+						resChan <- specResult{err: fmt.Errorf("spec fetch cancelled for %s: %w", urlStr, ctx.Err())}
+						return
+					}
 					mcpClient := mcp.NewHTTPClient(urlStr, cliCfg.Security.AllowPrivateIPs, headersCopy)
-					mcpCtx, mcpCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					mcpCtx, mcpCancel := context.WithTimeout(ctx, 5*time.Second)
 					if mcpErr := mcpClient.Connect(mcpCtx); mcpErr == nil {
 						// It is an MCP HTTP server!
 						tools, _ := mcpClient.ListTools(mcpCtx)
