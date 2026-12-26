@@ -191,7 +191,7 @@ graph TD
 ### Backend Commands (in `packages/container`)
 - `go run main.go run-agent --coordinator <ws-url> --token <token>`: Join the coordinator as a runner agent.
 - `go run main.go start --config <path>`: Run the fuzzer in CLI mode.
-- `go run main.go mcp [--allow-private-ips]`: Run the free local stdio MCP server with SQLite storage.
+- `go run main.go mcp [--allow-private-ips]`: Run the free local stdio MCP server with SQLite storage (`install`, `uninstall`, `status` manage client configs).
 - `go test ./...`: Run all backend tests.
 
 ## 📁 Directory Structure
