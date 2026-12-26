@@ -718,7 +718,8 @@ func (d *AgentDispatcher) handleJobDispatch(ctx context.Context, wsMsg WSMessage
 			if apiKey == "" {
 				apiKey = os.Getenv("GEMINI_API_KEY")
 			}
-			gwClient := ai.NewGatewayClient(r.Config().Settings.AIGatewayURL, r.Config().Settings.CFAigToken, apiKey)
+			gwClient := ai.NewGatewayClientWithSSRF(r.Config().Settings.AIGatewayURL, r.Config().Settings.CFAigToken, apiKey, r.Config().Security.AllowPrivateIPs)
+			defer gwClient.CloseIdleConnections()
 			triager := triage.NewOrchestrator(gwClient, r.Config().Settings.GetMaxTriagePerScan())
 			triageResults := triager.Run(ctx, r.Results())
 
@@ -737,7 +738,8 @@ func (d *AgentDispatcher) handleJobDispatch(ctx context.Context, wsMsg WSMessage
 			findings := liveCls.ClassifyAll(r.WholeResults()) // patches are built from payloads
 			items := classifier.ToAuditResultItems(findings)
 			if len(items) > 0 {
-				client := wafcheck.NewClient(r.Config().Settings.WAFCheckEndpoint)
+				client := wafcheck.NewClientWithSSRF(r.Config().Settings.WAFCheckEndpoint, r.Config().Security.AllowPrivateIPs)
+				defer client.CloseIdleConnections()
 				patchCtx, patchCancel := context.WithTimeout(ctx, 20*time.Second)
 				report, err := client.GeneratePatches(patchCtx, items, wafcheck.PatchOptions{
 					Vendor: "all", TargetURL: r.Config().BaseURL, IncludeTerraform: true,

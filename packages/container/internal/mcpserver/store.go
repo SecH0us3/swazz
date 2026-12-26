@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -24,8 +26,10 @@ var ErrNotFound = errors.New("not found")
 
 // Store persists MCP scan runs, classified findings, and HTTP/protocol exchanges in SQLite.
 type Store struct {
-	db     *sql.DB
-	dbPath string
+	db        *sql.DB
+	dbPath    string
+	exCountMu sync.Mutex
+	exCounts  map[string]int
 }
 
 // DefaultDBPath returns ~/.swazz/mcp-runs.db.
@@ -63,7 +67,13 @@ func OpenStore(dbPath string) (*Store, error) {
 			if !info.Mode().IsRegular() {
 				return nil, fmt.Errorf("refusing to open non-regular database path: %s", cleanPath)
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if errors.Is(err, os.ErrNotExist) {
+			f, createErr := os.OpenFile(cleanPath, os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- validated non-symlink local DB path
+			if createErr != nil {
+				return nil, fmt.Errorf("create database file: %w", createErr)
+			}
+			_ = f.Close()
+		} else {
 			return nil, fmt.Errorf("stat database path: %w", err)
 		}
 		dbPath = cleanPath
@@ -101,10 +111,18 @@ func OpenStore(dbPath string) (*Store, error) {
 		}
 	}
 
-	s := &Store{db: db, dbPath: dbPath}
+	s := &Store{
+		db:       db,
+		dbPath:   dbPath,
+		exCounts: make(map[string]int),
+	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate sqlite schema: %w", err)
+	}
+	if err := s.ReconcileStaleRuns(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("reconcile stale runs: %w", err)
 	}
 	return s, nil
 }
@@ -131,7 +149,11 @@ CREATE TABLE IF NOT EXISTS runs (
 	findings_count INTEGER NOT NULL DEFAULT 0,
 	error_message TEXT NOT NULL DEFAULT '',
 	config_summary_json TEXT NOT NULL DEFAULT '{}',
-	stats_json TEXT NOT NULL DEFAULT '{}'
+	stats_json TEXT NOT NULL DEFAULT '{}',
+	incomplete INTEGER NOT NULL DEFAULT 0,
+	findings_truncated INTEGER NOT NULL DEFAULT 0,
+	owner_pid INTEGER NOT NULL DEFAULT 0,
+	lease_expires_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS findings (
@@ -185,8 +207,21 @@ CREATE INDEX IF NOT EXISTS idx_exchanges_run_id ON exchanges(run_id);
 CREATE INDEX IF NOT EXISTS idx_exchanges_run_status ON exchanges(run_id, status);
 CREATE INDEX IF NOT EXISTS idx_exchanges_run_ep ON exchanges(run_id, endpoint);
 `
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	alterCols := []string{
+		`ALTER TABLE runs ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE runs ADD COLUMN findings_truncated INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE runs ADD COLUMN owner_pid INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE runs ADD COLUMN lease_expires_at INTEGER NOT NULL DEFAULT 0`,
+	}
+	for _, stmt := range alterCols {
+		if _, err := s.db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
+	}
+	return nil
 }
 
 // RunRecord represents a persisted scan run.
@@ -203,6 +238,10 @@ type RunRecord struct {
 	ErrorMessage      string `json:"error_message,omitempty"`
 	ConfigSummaryJSON string `json:"config_summary_json,omitempty"`
 	StatsJSON         string `json:"stats_json,omitempty"`
+	Incomplete        bool   `json:"incomplete,omitempty"`
+	FindingsTruncated bool   `json:"findings_truncated,omitempty"`
+	OwnerPID          int    `json:"-"`
+	LeaseExpiresAt    int64  `json:"-"`
 }
 
 // FindingRecord represents a stored finding before detail projection.
@@ -279,34 +318,115 @@ type ExchangeDetail struct {
 
 // CreateRun inserts a new run row.
 func (s *Store) CreateRun(ctx context.Context, r RunRecord) error {
+	ownerPID := r.OwnerPID
+	if ownerPID == 0 {
+		ownerPID = os.Getpid()
+	}
+	leaseExp := r.LeaseExpiresAt
+	if leaseExp == 0 && r.Status == "running" {
+		leaseExp = time.Now().Add(60 * time.Second).UnixMilli()
+	}
+	incomplete := 0
+	if r.Incomplete {
+		incomplete = 1
+	}
+	findingsTruncated := 0
+	if r.FindingsTruncated {
+		findingsTruncated = 1
+	}
 	const q = `
-INSERT INTO runs (id, status, target_url, started_at, finished_at, duration_ms, total_requests, total_planned, findings_count, error_message, config_summary_json, stats_json)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+INSERT INTO runs (id, status, target_url, started_at, finished_at, duration_ms, total_requests, total_planned, findings_count, error_message, config_summary_json, stats_json, incomplete, findings_truncated, owner_pid, lease_expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err := s.db.ExecContext(ctx, q,
 		r.ID, r.Status, r.TargetURL, r.StartedAt, r.FinishedAt, r.DurationMs,
 		r.TotalRequests, r.TotalPlanned, r.FindingsCount, r.ErrorMessage,
-		r.ConfigSummaryJSON, r.StatsJSON,
+		r.ConfigSummaryJSON, r.StatsJSON, incomplete, findingsTruncated, ownerPID, leaseExp,
 	)
 	return err
 }
 
-// UpdateRunProgress updates live counters for a running scan.
+// UpdateRunProgress updates live counters and refreshes the run lease.
 func (s *Store) UpdateRunProgress(ctx context.Context, runID string, totalReq, totalPlanned, findingsCount, durationMs int64, statsJSON string) error {
+	leaseExp := time.Now().Add(60 * time.Second).UnixMilli()
 	const q = `
 UPDATE runs
-SET total_requests = ?, total_planned = ?, findings_count = ?, duration_ms = ?, stats_json = ?
+SET total_requests = ?, total_planned = ?, findings_count = ?, duration_ms = ?, stats_json = ?, lease_expires_at = ?
 WHERE id = ?`
-	_, err := s.db.ExecContext(ctx, q, totalReq, totalPlanned, findingsCount, durationMs, statsJSON, runID)
+	_, err := s.db.ExecContext(ctx, q, totalReq, totalPlanned, findingsCount, durationMs, statsJSON, leaseExp, runID)
 	return err
 }
 
-// FinishRun marks a run as completed, stopped, or failed.
-func (s *Store) FinishRun(ctx context.Context, runID, status string, finishedAt, durationMs, totalReq, totalPlanned, findingsCount int64, errMsg, statsJSON string) error {
+// FinishRun marks a run as completed, stopped, timed_out, or failed.
+func (s *Store) FinishRun(ctx context.Context, runID, status string, finishedAt, durationMs, totalReq, totalPlanned, findingsCount int64, errMsg, statsJSON string, incomplete, findingsTruncated bool) error {
+	incInt := 0
+	if incomplete {
+		incInt = 1
+	}
+	ftInt := 0
+	if findingsTruncated {
+		ftInt = 1
+	}
 	const q = `
 UPDATE runs
-SET status = ?, finished_at = ?, duration_ms = ?, total_requests = ?, total_planned = ?, findings_count = ?, error_message = ?, stats_json = ?
+SET status = ?, finished_at = ?, duration_ms = ?, total_requests = ?, total_planned = ?, findings_count = ?, error_message = ?, stats_json = ?, incomplete = ?, findings_truncated = ?, lease_expires_at = 0
 WHERE id = ?`
-	_, err := s.db.ExecContext(ctx, q, status, finishedAt, durationMs, totalReq, totalPlanned, findingsCount, errMsg, statsJSON, runID)
+	_, err := s.db.ExecContext(ctx, q, status, finishedAt, durationMs, totalReq, totalPlanned, findingsCount, errMsg, statsJSON, incInt, ftInt, runID)
+	return err
+}
+
+// ReconcileStaleRuns marks orphaned 'running' rows from dead processes or expired leases as stopped.
+func (s *Store) ReconcileStaleRuns(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, owner_pid, lease_expires_at FROM runs WHERE status = 'running'`)
+	if err != nil {
+		return err
+	}
+	type staleRow struct {
+		id  string
+		pid int
+		exp int64
+	}
+	var candidates []staleRow
+	for rows.Next() {
+		var r staleRow
+		if scanErr := rows.Scan(&r.id, &r.pid, &r.exp); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		candidates = append(candidates, r)
+	}
+	if closeErr := rows.Err(); closeErr != nil {
+		_ = rows.Close()
+		return closeErr
+	}
+	_ = rows.Close()
+
+	nowMs := time.Now().UnixMilli()
+	selfPID := os.Getpid()
+	for _, c := range candidates {
+		stale := c.pid <= 0 || c.pid == selfPID || !isProcessAlive(c.pid) || (c.exp > 0 && c.exp < nowMs)
+		if !stale {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE runs SET status = 'stopped', incomplete = 1, finished_at = ?, error_message = 'interrupted by process termination', lease_expires_at = 0 WHERE id = ? AND status = 'running'`,
+			nowMs, c.id,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PruneOldRuns deletes the oldest non-running runs beyond maxStoredRuns.
+func (s *Store) PruneOldRuns(ctx context.Context, maxStoredRuns int) error {
+	if maxStoredRuns <= 0 {
+		return nil
+	}
+	const q = `
+DELETE FROM runs
+WHERE status != 'running'
+  AND id NOT IN (SELECT id FROM runs ORDER BY started_at DESC LIMIT ?)`
+	_, err := s.db.ExecContext(ctx, q, maxStoredRuns)
 	return err
 }
 
@@ -316,12 +436,17 @@ func (s *Store) InsertFinding(ctx context.Context, f FindingRecord, maxBodyBytes
 	owaspAPIB, _ := json.Marshal(f.OWASPAPI)
 	cweB, _ := json.Marshal(f.CWE)
 
+	method, _ := SanitizeUntrustedText(f.Method, 32)
+	endpoint, _ := SanitizeUntrustedText(f.Endpoint, 512)
+	resolvedPath, _ := SanitizeUntrustedText(f.ResolvedPath, 1024)
 	payloadText, _ := SanitizeUntrustedText(f.PayloadText, maxBodyBytes)
 	respBody, _ := SanitizeUntrustedText(f.ResponseBody, maxBodyBytes)
 	errText, _ := SanitizeUntrustedText(f.ErrorText, maxBodyBytes)
 	preview := f.EvidencePreview
 	if preview == "" {
 		preview = EvidencePreview(f.ErrorText, DefaultEvidencePreviewRunes)
+	} else {
+		preview = EvidencePreview(preview, DefaultEvidencePreviewRunes)
 	}
 
 	const q = `
@@ -331,7 +456,7 @@ INSERT OR IGNORE INTO findings (
 	owasp_json, owasp_api_json, cwe_json, timestamp_ms
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err := s.db.ExecContext(ctx, q,
-		f.ID, f.RunID, f.RuleID, f.Severity, f.Method, f.Endpoint, f.ResolvedPath,
+		f.ID, f.RunID, f.RuleID, f.Severity, method, endpoint, resolvedPath,
 		f.Status, f.DurationMs, f.Source, preview, payloadText, respBody, errText,
 		string(owaspB), string(owaspAPIB), string(cweB), f.TimestampMs,
 	)
@@ -343,13 +468,27 @@ func (s *Store) InsertExchange(ctx context.Context, ex ExchangeRecord, maxExchan
 	if maxExchanges <= 0 {
 		return nil
 	}
-	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM exchanges WHERE run_id = ?`, ex.RunID).Scan(&count); err != nil {
-		return err
+
+	s.exCountMu.Lock()
+	count, ok := s.exCounts[ex.RunID]
+	if !ok {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM exchanges WHERE run_id = ?`, ex.RunID).Scan(&count); err != nil {
+			s.exCountMu.Unlock()
+			return err
+		}
+		s.exCounts[ex.RunID] = count
 	}
 	if count >= maxExchanges {
+		s.exCountMu.Unlock()
 		return nil
 	}
+	s.exCounts[ex.RunID] = count + 1
+	s.exCountMu.Unlock()
+
+	method, _ := SanitizeUntrustedText(ex.Method, 32)
+	endpoint, _ := SanitizeUntrustedText(ex.Endpoint, 512)
+	resolvedPath, _ := SanitizeUntrustedText(ex.ResolvedPath, 1024)
+	reqURI, _ := SanitizeUntrustedText(SanitizeURL(ex.RequestURI), 2048)
 
 	reqHdrB, _ := json.Marshal(ex.RequestHeaders)
 	respHdrB, _ := json.Marshal(ex.ResponseHeaders)
@@ -373,7 +512,7 @@ INSERT OR IGNORE INTO exchanges (
 	response_headers_json, payload_text, response_body, error_text, timestamp_ms
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err := s.db.ExecContext(ctx, q,
-		ex.ID, ex.RunID, ex.Method, ex.Endpoint, ex.ResolvedPath, ex.RequestURI, ex.Profile,
+		ex.ID, ex.RunID, method, endpoint, resolvedPath, reqURI, ex.Profile,
 		ex.Status, ex.DurationMs, ex.PayloadSize, ex.ResponseSize, isAnomaly, hasFinding,
 		string(reqHdrB), string(respHdrB), payloadText, respBody, errText, ex.TimestampMs,
 	)
@@ -383,13 +522,14 @@ INSERT OR IGNORE INTO exchanges (
 // GetRun fetches a single run by ID.
 func (s *Store) GetRun(ctx context.Context, runID string) (*RunRecord, error) {
 	const q = `
-SELECT id, status, target_url, started_at, finished_at, duration_ms, total_requests, total_planned, findings_count, error_message, config_summary_json, stats_json
+SELECT id, status, target_url, started_at, finished_at, duration_ms, total_requests, total_planned, findings_count, error_message, config_summary_json, stats_json, incomplete, findings_truncated
 FROM runs WHERE id = ?`
 	var r RunRecord
+	var incInt, ftInt int
 	err := s.db.QueryRowContext(ctx, q, runID).Scan(
 		&r.ID, &r.Status, &r.TargetURL, &r.StartedAt, &r.FinishedAt, &r.DurationMs,
 		&r.TotalRequests, &r.TotalPlanned, &r.FindingsCount, &r.ErrorMessage,
-		&r.ConfigSummaryJSON, &r.StatsJSON,
+		&r.ConfigSummaryJSON, &r.StatsJSON, &incInt, &ftInt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -397,6 +537,8 @@ FROM runs WHERE id = ?`
 	if err != nil {
 		return nil, err
 	}
+	r.Incomplete = incInt != 0
+	r.FindingsTruncated = ftInt != 0
 	return &r, nil
 }
 
@@ -425,10 +567,10 @@ func (s *Store) ListRuns(ctx context.Context, status string, limit, offset int) 
 	var q string
 	var args []any
 	if status != "" {
-		q = `SELECT id, status, target_url, started_at, finished_at, duration_ms, total_requests, total_planned, findings_count, error_message FROM runs WHERE status = ? ORDER BY started_at DESC LIMIT ? OFFSET ?`
+		q = `SELECT id, status, target_url, started_at, finished_at, duration_ms, total_requests, total_planned, findings_count, error_message, incomplete, findings_truncated FROM runs WHERE status = ? ORDER BY started_at DESC LIMIT ? OFFSET ?`
 		args = []any{status, limit, offset}
 	} else {
-		q = `SELECT id, status, target_url, started_at, finished_at, duration_ms, total_requests, total_planned, findings_count, error_message FROM runs ORDER BY started_at DESC LIMIT ? OFFSET ?`
+		q = `SELECT id, status, target_url, started_at, finished_at, duration_ms, total_requests, total_planned, findings_count, error_message, incomplete, findings_truncated FROM runs ORDER BY started_at DESC LIMIT ? OFFSET ?`
 		args = []any{limit, offset}
 	}
 
@@ -441,12 +583,16 @@ func (s *Store) ListRuns(ctx context.Context, status string, limit, offset int) 
 	runs := make([]RunRecord, 0)
 	for rows.Next() {
 		var r RunRecord
+		var incInt, ftInt int
 		if err := rows.Scan(
 			&r.ID, &r.Status, &r.TargetURL, &r.StartedAt, &r.FinishedAt, &r.DurationMs,
 			&r.TotalRequests, &r.TotalPlanned, &r.FindingsCount, &r.ErrorMessage,
+			&incInt, &ftInt,
 		); err != nil {
 			return nil, 0, err
 		}
+		r.Incomplete = incInt != 0
+		r.FindingsTruncated = ftInt != 0
 		runs = append(runs, r)
 	}
 	return runs, total, rows.Err()
@@ -474,12 +620,14 @@ type StatusCount struct {
 
 // RunSummary provides a compact, body-free overview of a scan run.
 type RunSummary struct {
-	Run                RunRecord       `json:"run"`
-	FindingsBySeverity map[string]int  `json:"findings_by_severity"`
-	TopRules           []RuleCount     `json:"top_rules"`
-	TopEndpoints       []EndpointCount `json:"top_endpoints"`
-	ExchangeStatuses   []StatusCount   `json:"exchange_statuses"`
-	StoredExchanges    int             `json:"stored_exchanges"`
+	Run                 RunRecord       `json:"run"`
+	FindingsBySeverity  map[string]int  `json:"findings_by_severity"`
+	TopRules            []RuleCount     `json:"top_rules"`
+	TopEndpoints        []EndpointCount `json:"top_endpoints"`
+	ExchangeStatuses    []StatusCount   `json:"exchange_statuses"`
+	StoredExchanges     int             `json:"stored_exchanges"`
+	UntrustedTargetData bool            `json:"untrusted_target_data"`
+	SecurityNotice      string          `json:"security_notice"`
 }
 
 // GetRunSummary returns aggregated statistics for a run without HTTP bodies.
@@ -490,11 +638,13 @@ func (s *Store) GetRunSummary(ctx context.Context, runID string) (*RunSummary, e
 	}
 
 	summary := &RunSummary{
-		Run:                *run,
-		FindingsBySeverity: map[string]int{"error": 0, "warning": 0, "note": 0},
-		TopRules:           []RuleCount{},
-		TopEndpoints:       []EndpointCount{},
-		ExchangeStatuses:   []StatusCount{},
+		Run:                 *run,
+		FindingsBySeverity:  map[string]int{"error": 0, "warning": 0, "note": 0},
+		TopRules:            []RuleCount{},
+		TopEndpoints:        []EndpointCount{},
+		ExchangeStatuses:    []StatusCount{},
+		UntrustedTargetData: true,
+		SecurityNotice:      UntrustedDataNotice,
 	}
 
 	sevRows, err := s.db.QueryContext(ctx, `SELECT severity, COUNT(*) FROM findings WHERE run_id = ? GROUP BY severity`, runID)
@@ -614,6 +764,9 @@ func (s *Store) ListFindings(ctx context.Context, runID, severity, ruleID, endpo
 		_ = json.Unmarshal([]byte(owaspJ), &f.OWASP)
 		_ = json.Unmarshal([]byte(owaspAPIJ), &f.OWASPAPI)
 		_ = json.Unmarshal([]byte(cweJ), &f.CWE)
+		f.Endpoint = EvidencePreview(f.Endpoint, DefaultEvidencePreviewRunes)
+		f.ResolvedPath = EvidencePreview(f.ResolvedPath, DefaultEvidencePreviewRunes)
+		f.EvidencePreview = EvidencePreview(f.EvidencePreview, DefaultEvidencePreviewRunes)
 		out = append(out, f)
 	}
 	return out, total, rows.Err()
@@ -734,6 +887,10 @@ func (s *Store) QueryExchanges(ctx context.Context, runID string, status, minSta
 		}
 		ex.IsAnomaly = isAnom != 0
 		ex.HasFinding = hasFind != 0
+		ex.Endpoint = EvidencePreview(ex.Endpoint, DefaultEvidencePreviewRunes)
+		ex.ResolvedPath = EvidencePreview(ex.ResolvedPath, DefaultEvidencePreviewRunes)
+		ex.RequestURI = EvidencePreview(ex.RequestURI, DefaultEvidencePreviewRunes)
+		ex.Error = EvidencePreview(ex.Error, DefaultEvidencePreviewRunes)
 		ex.PayloadPreview = EvidencePreview(payloadText, DefaultEvidencePreviewRunes)
 		ex.ResponsePreview = EvidencePreview(respBody, DefaultEvidencePreviewRunes)
 		out = append(out, ex)
@@ -810,14 +967,18 @@ type DiffFindingItem struct {
 
 // RunDiff compares two runs (baseRunID -> targetRunID) by finding signature.
 type RunDiff struct {
-	BaseRunID       string            `json:"base_run_id"`
-	TargetRunID     string            `json:"target_run_id"`
-	BaseFindings    int               `json:"base_findings"`
-	TargetFindings  int               `json:"target_findings"`
-	NewFindings     []DiffFindingItem `json:"new_findings"`
-	FixedFindings   []DiffFindingItem `json:"fixed_findings"`
-	UnchangedGroups int               `json:"unchanged_groups"`
-	SeverityDelta   map[string]int    `json:"severity_delta"`
+	BaseRunID           string            `json:"base_run_id"`
+	TargetRunID         string            `json:"target_run_id"`
+	BaseFindings        int               `json:"base_findings"`
+	TargetFindings      int               `json:"target_findings"`
+	NewFindings         []DiffFindingItem `json:"new_findings"`
+	FixedFindings       []DiffFindingItem `json:"fixed_findings"`
+	UnchangedGroups     int               `json:"unchanged_groups"`
+	SeverityDelta       map[string]int    `json:"severity_delta"`
+	Truncated           bool              `json:"truncated,omitempty"`
+	HasMore             bool              `json:"has_more,omitempty"`
+	UntrustedTargetData bool              `json:"untrusted_target_data"`
+	SecurityNotice      string            `json:"security_notice"`
 }
 
 type diffSig struct {
@@ -860,10 +1021,10 @@ func (s *Store) DiffRuns(ctx context.Context, baseRunID, targetRunID string) (*R
 					RuleID:          ruleID,
 					Severity:        sev,
 					Method:          method,
-					Endpoint:        endpoint,
+					Endpoint:        EvidencePreview(endpoint, DefaultEvidencePreviewRunes),
 					Status:          status,
 					SampleID:        id,
-					EvidencePreview: preview,
+					EvidencePreview: EvidencePreview(preview, DefaultEvidencePreviewRunes),
 					Count:           1,
 				}
 			}
@@ -892,6 +1053,8 @@ func (s *Store) DiffRuns(ctx context.Context, baseRunID, targetRunID string) (*R
 			"warning": targetSev["warning"] - baseSev["warning"],
 			"note":    targetSev["note"] - baseSev["note"],
 		},
+		UntrustedTargetData: true,
+		SecurityNotice:      UntrustedDataNotice,
 	}
 
 	for sig, item := range targetGroups {

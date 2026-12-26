@@ -51,6 +51,7 @@ func TestRunPreScanWAFCheck_EnabledByDefault(t *testing.T) {
 			// EnableWAFCheck left nil — must behave as enabled.
 			WAFCheckEndpoint: server.URL,
 		},
+		Security: swagger.SecurityConfig{AllowPrivateIPs: true},
 	}
 	runner := New(cfg, nil)
 	defer runner.Close()
@@ -109,6 +110,7 @@ func TestRunPreScanWAFCheck_Success(t *testing.T) {
 			EnableWAFCheck:   &tr,
 			WAFCheckEndpoint: server.URL,
 		},
+		Security: swagger.SecurityConfig{AllowPrivateIPs: true},
 	}
 	runner := New(cfg, nil)
 	defer runner.Close()
@@ -136,6 +138,7 @@ func TestRunPreScanWAFCheck_FailureDoesNotBlock(t *testing.T) {
 			EnableWAFCheck:   &tr,
 			WAFCheckEndpoint: server.URL,
 		},
+		Security: swagger.SecurityConfig{AllowPrivateIPs: true},
 	}
 	runner := New(cfg, nil)
 	defer runner.Close()

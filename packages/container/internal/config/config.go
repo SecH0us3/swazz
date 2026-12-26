@@ -108,6 +108,14 @@ func (c *CliConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
+	return BuildRunnerConfigWithContext(context.Background(), cliCfg)
+}
+
+// BuildRunnerConfigWithContext validates cliCfg and fetches remote/local specs using ctx.
+func BuildRunnerConfigWithContext(ctx context.Context, cliCfg *CliConfig) (*swagger.Config, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if safenet.AllowLocalNetwork {
 		cliCfg.Security.AllowPrivateIPs = true
 	}
@@ -256,7 +264,7 @@ func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
 
 				if swagger.IsGRPCURL(urlStr) {
 					isTLS := strings.HasPrefix(strings.ToLower(urlStr), "grpcs://")
-					grpcCtx, grpcCancel := context.WithTimeout(context.Background(), 10*time.Second)
+					grpcCtx, grpcCancel := context.WithTimeout(ctx, 10*time.Second)
 					defer grpcCancel()
 					parsedGRPC, errGRPC := grpc.DiscoverViaReflection(grpcCtx, urlStr, isTLS, headersCopy, cliCfg.Security.AllowPrivateIPs)
 					if errGRPC == nil {
@@ -282,7 +290,7 @@ func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
 						return
 					}
 					if strings.HasPrefix(urlStr, "http://") || strings.HasPrefix(urlStr, "https://") {
-						specRaw, fetchErr := fetchSpec(urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs)
+						specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs)
 						if fetchErr == nil {
 							if parsedProtoBytes, errBytes := proto.ParseProtoBytes(urlStr, specRaw, cliCfg.BaseURL); errBytes == nil {
 								resChan <- specResult{
@@ -298,7 +306,7 @@ func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
 					return
 				}
 
-				specRaw, fetchErr := fetchSpec(urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs)
+				specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs)
 
 				var parsed *swagger.ParseResult
 				var parseErr error
@@ -363,8 +371,12 @@ func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
 
 				// Trigger MCP probe if fetching failed OR parsing failed
 				if fetchErr != nil || parseErr != nil {
+					if ctx.Err() != nil {
+						resChan <- specResult{err: fmt.Errorf("spec fetch cancelled for %s: %w", urlStr, ctx.Err())}
+						return
+					}
 					mcpClient := mcp.NewHTTPClient(urlStr, cliCfg.Security.AllowPrivateIPs, headersCopy)
-					mcpCtx, mcpCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					mcpCtx, mcpCancel := context.WithTimeout(ctx, 5*time.Second)
 					if mcpErr := mcpClient.Connect(mcpCtx); mcpErr == nil {
 						// It is an MCP HTTP server!
 						tools, _ := mcpClient.ListTools(mcpCtx)

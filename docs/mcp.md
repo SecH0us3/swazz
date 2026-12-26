@@ -25,13 +25,17 @@ swazz-engine mcp [options]
 | :--- | :--- | :--- |
 | `--db <path>` | `~/.swazz/mcp-runs.db` | SQLite database path (supports `:memory:` for ephemeral/test runs). |
 | `--allow-private-ips` | `false` | Allow scanning private/loopback IP addresses. **CLI-only** (never accepted from MCP tool arguments). |
+| `--enable-waf-check` | `false` | Opt-in to external pre-scan WAF fingerprinting via `waf.secmy.app` (disabled by default so scans remain offline-capable and do not send target URLs externally). |
 | `--max-concurrent-scans` | `2` | Maximum parallel fuzzing runs (`1..4`). |
 | `--max-body-bytes` | `16384` | Maximum stored/returned body bytes per item (`256..65536`). |
+| `--max-stored-runs` | `100` | Maximum finished scan runs retained in SQLite (`1..10000`); older runs are pruned automatically. |
 | `--log-level` | `info` | Log level (`debug`, `info`, `warn`, `error`); all logs go to `stderr` with ANSI colors disabled. |
 
 ### Progressive-Disclosure Tools
 
-Tools are designed to keep AI context windows small: overview tools return aggregates and short previews (`<= 200` chars) without HTTP bodies, while detail tools enforce `max_body_bytes` (default `4096`, max `16384`) and mark target payloads with `"untrusted_target_data": true`.
+Tools are designed to keep AI context windows small: overview tools return aggregates and short previews (`<= 200` chars) without HTTP bodies, cap JSON responses at `64 KiB` (`truncated: true`, `has_more: true` when trimmed), and detail tools enforce `max_body_bytes` (default `4096`, max `16384`). Target-derived responses mark payloads with `"untrusted_target_data": true`.
+
+In MCP mode, pre-scan LLM batching (`use_llm_prepass`), external AI gateway / smart triage calls, OOB callbacks, custom proxy lists, and external WAF fingerprinting (`waf.secmy.app`) are disabled by default so scans remain offline-capable and never leak operator API keys or target URLs. Local `config_path` and OpenAPI spec reads require regular files (`<= 10 MiB`), and all configured secrets, auth tokens, URL credentials, and query parameter values are scrubbed before SQLite persistence or MCP output.
 
 - `swazz_scan_start`: Start a scan from `target_url`, `swagger_url`, `config_path`, or inline `endpoints`. Rejects `allow_private_ips` in tool arguments and rejects `config_path` files containing `mcp_server.type == "stdio"`.
 - `swazz_scan_status`: Poll live or final run status, request counts, and progress.

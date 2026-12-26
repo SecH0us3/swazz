@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"swazz-engine/internal/safenet"
+	"swazz-engine/internal/security"
 	"swazz-engine/internal/swagger"
 )
 
@@ -89,6 +90,24 @@ func NewClient(endpoint string) *Client {
 	}
 }
 
+// NewClientWithSSRF creates a WAF-checker API client backed by an SSRF-protected http.Client.
+func NewClientWithSSRF(endpoint string, allowPrivateIPs bool) *Client {
+	if endpoint == "" {
+		endpoint = DefaultEndpoint
+	}
+	return &Client{
+		endpoint: strings.TrimRight(endpoint, "/"),
+		client:   security.NewSSRFProtectedClient(15*time.Second, allowPrivateIPs),
+	}
+}
+
+// CloseIdleConnections closes any idle connections on the underlying HTTP client.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.client != nil {
+		c.client.CloseIdleConnections()
+	}
+}
+
 // Detect calls GET {endpoint}/api/waf-detect?url=<targetURL>.
 //
 // detectBypassOpportunities (server-side inside waf-checker) issues several
@@ -106,6 +125,11 @@ func (c *Client) Detect(ctx context.Context, targetURL string) (*Result, error) 
 		return nil, fmt.Errorf("failed to build WAF check URL path: %w", err)
 	}
 	u.Path = joinedPath
+
+	if parsedTarget, parseErr := url.Parse(targetURL); parseErr == nil && parsedTarget.User != nil {
+		parsedTarget.User = nil
+		targetURL = parsedTarget.String()
+	}
 
 	q := u.Query()
 	q.Set("url", targetURL)

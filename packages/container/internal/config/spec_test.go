@@ -6,6 +6,7 @@
 package config
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,7 +23,7 @@ func TestFetchSpec_LocalFile(t *testing.T) {
 	content := []byte(`{"openapi":"3.0.0","info":{"title":"Test","version":"1.0"}}`)
 	require.NoError(t, os.WriteFile(filePath, content, 0600))
 
-	data, err := fetchSpec(filePath, nil, false)
+	data, err := fetchSpec(context.Background(), filePath, nil, false)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(content), string(data))
 }
@@ -34,7 +35,7 @@ func TestFetchSpec_RemoteURL(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	data, err := fetchSpec(ts.URL+"/swagger.json", nil, true)
+	data, err := fetchSpec(context.Background(), ts.URL+"/swagger.json", nil, true)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"Remote"`)
 }

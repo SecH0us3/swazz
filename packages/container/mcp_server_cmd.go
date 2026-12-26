@@ -42,8 +42,10 @@ func runMCPServerErr(args []string) error {
 	flags.SetOutput(os.Stderr)
 	dbPath := flags.String("db", defaultDB, "Path to SQLite database (default: ~/.swazz/mcp-runs.db, or :memory:)")
 	allowPrivateIPs := flags.Bool("allow-private-ips", false, "Allow scanning private/loopback IP addresses (default: false)")
+	enableWAFCheck := flags.Bool("enable-waf-check", false, "Enable external pre-scan WAF fingerprinting via waf.secmy.app (default: false)")
 	maxConcurrentScans := flags.Int("max-concurrent-scans", 2, "Maximum concurrent scans (default: 2, max: 4)")
 	maxBodyBytes := flags.Int("max-body-bytes", 16384, "Maximum stored/returned body bytes per item (default: 16384, max: 65536)")
+	maxStoredRuns := flags.Int("max-stored-runs", 100, "Maximum finished scan runs to retain in SQLite (default: 100, max: 10000)")
 	logLevel := flags.String("log-level", "info", "Log level: debug, info, warn, error")
 
 	if err := flags.Parse(args); err != nil {
@@ -55,6 +57,9 @@ func runMCPServerErr(args []string) error {
 	}
 	if *maxBodyBytes < 256 || *maxBodyBytes > 65536 {
 		return fmt.Errorf("--max-body-bytes must be between 256 and 65536 (got %d)", *maxBodyBytes)
+	}
+	if *maxStoredRuns < 1 || *maxStoredRuns > 10000 {
+		return fmt.Errorf("--max-stored-runs must be between 1 and 10000 (got %d)", *maxStoredRuns)
 	}
 
 	logger.SetLevelByName(*logLevel)
@@ -77,8 +82,10 @@ func runMCPServerErr(args []string) error {
 
 	manager := mcpserver.NewManager(store, mcpserver.ManagerConfig{
 		AllowPrivateIPs:    *allowPrivateIPs,
+		EnableWAFCheck:     *enableWAFCheck,
 		MaxConcurrentScans: *maxConcurrentScans,
 		MaxBodyBytes:       *maxBodyBytes,
+		MaxStoredRuns:      *maxStoredRuns,
 		Gate:               gate,
 	})
 

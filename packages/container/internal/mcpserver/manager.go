@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -35,6 +34,8 @@ const (
 	hardMaxBodyBytes          = 65536
 	defaultMaxExchangesPerRun = 10000
 	hardMaxExchangesPerRun    = 50000
+	defaultMaxFindingsPerRun  = 2000
+	defaultMaxStoredRuns      = 100
 	defaultIterations         = 10
 	maxIterations             = 100
 	defaultMaxDurationSec     = 120
@@ -46,8 +47,11 @@ const (
 // ManagerConfig configures the scan manager's security and resource bounds.
 type ManagerConfig struct {
 	AllowPrivateIPs    bool
+	EnableWAFCheck     bool
 	MaxConcurrentScans int
 	MaxBodyBytes       int
+	MaxStoredRuns      int
+	MaxFindingsPerRun  int
 	Gate               license.Gate
 }
 
@@ -81,17 +85,19 @@ type ScanStartResult struct {
 
 // ScanStatusResult is returned by swazz_scan_status.
 type ScanStatusResult struct {
-	RunID         string         `json:"run_id"`
-	Status        string         `json:"status"`
-	TargetURL     string         `json:"target_url"`
-	StartedAt     int64          `json:"started_at"`
-	FinishedAt    int64          `json:"finished_at,omitempty"`
-	DurationMs    int64          `json:"duration_ms"`
-	TotalRequests int64          `json:"total_requests"`
-	TotalPlanned  int64          `json:"total_planned"`
-	FindingsCount int64          `json:"findings_count"`
-	ErrorMessage  string         `json:"error_message,omitempty"`
-	Progress      *swagger.Progress `json:"progress,omitempty"`
+	RunID             string            `json:"run_id"`
+	Status            string            `json:"status"`
+	TargetURL         string            `json:"target_url"`
+	StartedAt         int64             `json:"started_at"`
+	FinishedAt        int64             `json:"finished_at,omitempty"`
+	DurationMs        int64             `json:"duration_ms"`
+	TotalRequests     int64             `json:"total_requests"`
+	TotalPlanned      int64             `json:"total_planned"`
+	FindingsCount     int64             `json:"findings_count"`
+	ErrorMessage      string            `json:"error_message,omitempty"`
+	Incomplete        bool              `json:"incomplete,omitempty"`
+	FindingsTruncated bool              `json:"findings_truncated,omitempty"`
+	Progress          *swagger.Progress `json:"progress,omitempty"`
 }
 
 type activeScan struct {
@@ -127,6 +133,12 @@ func NewManager(store *Store, cfg ManagerConfig) *Manager {
 	}
 	if cfg.MaxBodyBytes > hardMaxBodyBytes {
 		cfg.MaxBodyBytes = hardMaxBodyBytes
+	}
+	if cfg.MaxStoredRuns <= 0 {
+		cfg.MaxStoredRuns = defaultMaxStoredRuns
+	}
+	if cfg.MaxFindingsPerRun <= 0 {
+		cfg.MaxFindingsPerRun = defaultMaxFindingsPerRun
 	}
 	if cfg.Gate == nil {
 		cfg.Gate = license.NewCommunityGate()
@@ -206,7 +218,7 @@ func (m *Manager) StartScan(ctx context.Context, req ScanStartRequest) (*ScanSta
 
 	if req.ConfigPath != "" {
 		cleanPath := filepath.Clean(req.ConfigPath)
-		raw, err := os.ReadFile(cleanPath) // #nosec G304 -- local operator-supplied config path
+		raw, err := config.ReadRegularFileLimited(cleanPath, config.MaxLocalSpecBytes)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read config_path %q: %v", filepath.Base(cleanPath), err)
 		}
@@ -237,8 +249,21 @@ func (m *Manager) StartScan(ctx context.Context, req ScanStartRequest) (*ScanSta
 		}
 	}
 
+	scrubber := NewSecretScrubber()
+	scrubber.AddFromCliConfig(&cliCfg, req.Headers)
+
+	defaults := swagger.DefaultSettings()
 	if cliCfg.Settings.TimeoutMs <= 0 {
-		cliCfg.Settings = swagger.DefaultSettings()
+		cliCfg.Settings.TimeoutMs = defaults.TimeoutMs
+	}
+	if cliCfg.Settings.MaxPayloadSizeBytes <= 0 {
+		cliCfg.Settings.MaxPayloadSizeBytes = defaults.MaxPayloadSizeBytes
+	}
+	if cliCfg.Settings.ResponseSizeAnomalyMultiplier <= 0 {
+		cliCfg.Settings.ResponseSizeAnomalyMultiplier = defaults.ResponseSizeAnomalyMultiplier
+	}
+	if cliCfg.Settings.TimeAnomalyThresholdMs <= 0 {
+		cliCfg.Settings.TimeAnomalyThresholdMs = defaults.TimeAnomalyThresholdMs
 	}
 	cliCfg.Settings.IterationsPerProfile = iterations
 	cliCfg.Settings.Concurrency = concurrency
@@ -249,30 +274,45 @@ func (m *Manager) StartScan(ctx context.Context, req ScanStartRequest) (*ScanSta
 		}
 		cliCfg.Settings.Profiles = profs
 	} else if len(cliCfg.Settings.Profiles) == 0 {
-		cliCfg.Settings.Profiles = swagger.DefaultSettings().Profiles
+		cliCfg.Settings.Profiles = defaults.Profiles
 	}
 
-	// Fail-closed SSRF invariant: always override with CLI flag value.
-	cliCfg.Security.AllowPrivateIPs = m.cfg.AllowPrivateIPs
+	// Fail-closed MCP security invariants:
+	// - enforce CLI-only SSRF flag
+	// - disable LLM prepass, AI gateway, smart triage, OOB callbacks, and custom proxies
+	// - disable external WAF check unless explicitly opted in via --enable-waf-check
+	applyMCPSecurityDefaults := func(s *swagger.Settings, sec *swagger.SecurityConfig) {
+		sec.AllowPrivateIPs = m.cfg.AllowPrivateIPs
+		s.UseLLMPrepass = false
+		s.AIGatewayURL = ""
+		s.CFAigToken = ""
+		s.OOBServerURL = ""
+		s.ProxyList = nil
+		s.EnableSmartTriage = false
+		wafEnabled := m.cfg.EnableWAFCheck
+		s.EnableWAFCheck = &wafEnabled
+	}
+	applyMCPSecurityDefaults(&cliCfg.Settings, &cliCfg.Security)
 
-	runCfg, err := config.BuildRunnerConfig(&cliCfg)
+	runCfg, err := config.BuildRunnerConfigWithContext(ctx, &cliCfg)
 	if err != nil {
-		// Sanitize error so local file contents are never echoed back.
-		return nil, fmt.Errorf("failed to build scan config: %s", EvidencePreview(err.Error(), 240))
+		// Sanitize error so local file contents or URL credentials are never echoed back.
+		return nil, fmt.Errorf("failed to build scan config: %s", scrubber.Scrub(EvidencePreview(err.Error(), 240)))
 	}
-	// Re-enforce fail-closed SSRF setting on built RunnerConfig.
-	runCfg.Security.AllowPrivateIPs = m.cfg.AllowPrivateIPs
+	// Re-enforce fail-closed MCP security settings on built RunnerConfig.
+	applyMCPSecurityDefaults(&runCfg.Settings, &runCfg.Security)
 
 	runID := "run-" + uuid.NewString()
 	runCfg.RunID = runID
 
-	configSummary := BuildConfigSummaryJSON(&cliCfg, len(runCfg.Endpoints), durSec, storeExchanges, maxExchanges)
+	sanitizedTargetURL := scrubber.Scrub(SanitizeURL(runCfg.BaseURL))
+	configSummary := scrubber.Scrub(BuildConfigSummaryJSON(&cliCfg, len(runCfg.Endpoints), durSec, storeExchanges, maxExchanges))
 	startedAt := time.Now().UnixMilli()
 
 	if err := m.store.CreateRun(ctx, RunRecord{
 		ID:                runID,
 		Status:            "running",
-		TargetURL:         runCfg.BaseURL,
+		TargetURL:         sanitizedTargetURL,
 		StartedAt:         startedAt,
 		ConfigSummaryJSON: configSummary,
 		StatsJSON:         "{}",
@@ -283,7 +323,7 @@ func (m *Manager) StartScan(ctx context.Context, req ScanStartRequest) (*ScanSta
 	client := &http.Client{Timeout: time.Duration(runCfg.Settings.TimeoutMs) * time.Millisecond}
 	r := runner.New(runCfg, client, m.cfg.Gate)
 	if r == nil {
-		_ = m.store.FinishRun(ctx, runID, "failed", time.Now().UnixMilli(), 0, 0, 0, 0, "failed to initialize runner", "{}")
+		_ = m.store.FinishRun(ctx, runID, "failed", time.Now().UnixMilli(), 0, 0, 0, 0, "failed to initialize runner", "{}", false, false)
 		return nil, errors.New("failed to initialize runner")
 	}
 
@@ -303,31 +343,26 @@ func (m *Manager) StartScan(ctx context.Context, req ScanStartRequest) (*ScanSta
 		m.mu.Unlock()
 		cancel()
 		r.Close()
-		_ = m.store.FinishRun(ctx, runID, "stopped", time.Now().UnixMilli(), 0, 0, 0, 0, "server shutting down", "{}")
+		_ = m.store.FinishRun(ctx, runID, "stopped", time.Now().UnixMilli(), 0, 0, 0, 0, "server shutting down", "{}", true, false)
 		return nil, errors.New("server is shutting down")
 	}
 	if len(m.active) >= m.cfg.MaxConcurrentScans {
 		m.mu.Unlock()
 		cancel()
 		r.Close()
-		_ = m.store.FinishRun(ctx, runID, "failed", time.Now().UnixMilli(), 0, 0, 0, 0, "concurrency limit reached", "{}")
+		_ = m.store.FinishRun(ctx, runID, "failed", time.Now().UnixMilli(), 0, 0, 0, 0, "concurrency limit reached", "{}", true, false)
 		return nil, fmt.Errorf("maximum concurrent scans (%d) reached", m.cfg.MaxConcurrentScans)
 	}
 	m.active[runID] = scan
 	m.wg.Add(1)
 	m.mu.Unlock()
 
-	extraSensitive := make(map[string]string, len(req.Headers))
-	for k := range req.Headers {
-		extraSensitive[k] = ""
-	}
-
-	go m.executeScan(runCtx, scan, runCfg, cls, storeExchanges, maxExchanges, extraSensitive, startedAt)
+	go m.executeScan(runCtx, scan, runCfg, cls, storeExchanges, maxExchanges, scrubber, startedAt)
 
 	return &ScanStartResult{
 		RunID:           runID,
 		Status:          "running",
-		TargetURL:       runCfg.BaseURL,
+		TargetURL:       sanitizedTargetURL,
 		Endpoints:       len(runCfg.Endpoints),
 		Concurrency:     concurrency,
 		Iterations:      iterations,
@@ -343,7 +378,7 @@ func (m *Manager) executeScan(
 	cls *classifier.Classifier,
 	storeExchanges string,
 	maxExchanges int,
-	extraSensitive map[string]string,
+	scrubber *SecretScrubber,
 	startedAt int64,
 ) {
 	defer m.wg.Done()
@@ -371,12 +406,13 @@ func (m *Manager) executeScan(
 	eventsCh := scan.runner.Subscribe()
 
 	var (
-		endedCh       = make(chan struct{})
-		consumerDone  = make(chan struct{})
-		seenEnd       bool
-		lastStats     swagger.RunStats
-		findingSeq    int
-		lastFlushTime = time.Now()
+		endedCh           = make(chan struct{})
+		consumerDone      = make(chan struct{})
+		seenEnd           bool
+		lastStats         swagger.RunStats
+		findingSeq        int
+		findingsTruncated atomic.Bool
+		lastFlushTime     = time.Now()
 	)
 
 	persistCtx := context.WithoutCancel(runCtx)
@@ -395,6 +431,10 @@ func (m *Manager) executeScan(
 				newFindings := len(allFindings) > prevFindings
 				if newFindings {
 					for i := prevFindings; i < len(allFindings); i++ {
+						if findingSeq >= m.cfg.MaxFindingsPerRun {
+							findingsTruncated.Store(true)
+							break
+						}
 						findingSeq++
 						f := allFindings[i]
 						fid := fmt.Sprintf("%s-f%d", scan.runID, findingSeq)
@@ -404,14 +444,14 @@ func (m *Manager) executeScan(
 							RuleID:       f.RuleID,
 							Severity:     string(f.Level),
 							Method:       f.Method,
-							Endpoint:     f.Endpoint,
-							ResolvedPath: f.ResolvedPath,
+							Endpoint:     scrubber.Scrub(f.Endpoint),
+							ResolvedPath: scrubber.Scrub(f.ResolvedPath),
 							Status:       f.Status,
 							DurationMs:   f.Duration,
 							Source:       f.Source,
-							PayloadText:  AnyToString(f.Payload),
-							ResponseBody: AnyToString(f.ResponseBody),
-							ErrorText:    f.Error,
+							PayloadText:  scrubber.Scrub(AnyToString(f.Payload)),
+							ResponseBody: scrubber.Scrub(AnyToString(f.ResponseBody)),
+							ErrorText:    scrubber.Scrub(f.Error),
 							OWASP:        f.OWASPCategory,
 							OWASPAPI:     f.OWASPAPICategory,
 							CWE:          f.CWEIDs,
@@ -421,7 +461,7 @@ func (m *Manager) executeScan(
 							logger.Warn("[MCP] failed to persist finding: %v", err)
 						}
 					}
-					scan.findingsCount.Store(int64(len(allFindings)))
+					scan.findingsCount.Store(int64(findingSeq))
 				}
 
 				shouldStore := false
@@ -438,13 +478,22 @@ func (m *Manager) executeScan(
 					if exID == "" {
 						exID = uuid.NewString()
 					}
+					extraHeaders := scrubber.ExtraHeaders()
+					reqHeaders := RedactHeaderMap(res.RequestHeaders, extraHeaders)
+					for k, v := range reqHeaders {
+						reqHeaders[k] = scrubber.Scrub(v)
+					}
+					respHeaders := RedactHTTPHeader(res.ResponseHeaders, extraHeaders)
+					for k, v := range respHeaders {
+						respHeaders[k] = scrubber.Scrub(v)
+					}
 					ex := ExchangeRecord{
 						ID:              exID,
 						RunID:           scan.runID,
 						Method:          res.Method,
-						Endpoint:        res.Endpoint,
-						ResolvedPath:    res.ResolvedPath,
-						RequestURI:      res.RequestURI,
+						Endpoint:        scrubber.Scrub(res.Endpoint),
+						ResolvedPath:    scrubber.Scrub(res.ResolvedPath),
+						RequestURI:      scrubber.Scrub(res.RequestURI),
 						Profile:         string(res.Profile),
 						Status:          res.Status,
 						DurationMs:      res.Duration,
@@ -452,11 +501,11 @@ func (m *Manager) executeScan(
 						ResponseSize:    res.ResponseSize,
 						IsAnomaly:       res.Status >= 500 || res.Status == 0 || res.Error != "" || len(res.AnalyzerFindings) > 0,
 						HasFinding:      newFindings || len(res.AnalyzerFindings) > 0,
-						RequestHeaders:  RedactHeaderMap(res.RequestHeaders, extraSensitive),
-						ResponseHeaders: RedactHTTPHeader(res.ResponseHeaders, extraSensitive),
-						PayloadText:     AnyToString(res.Payload),
-						ResponseBody:    AnyToString(res.ResponseBody),
-						Error:           res.Error,
+						RequestHeaders:  reqHeaders,
+						ResponseHeaders: respHeaders,
+						PayloadText:     scrubber.Scrub(AnyToString(res.Payload)),
+						ResponseBody:    scrubber.Scrub(AnyToString(res.ResponseBody)),
+						Error:           scrubber.Scrub(res.Error),
 						TimestampMs:     res.Timestamp,
 					}
 					if err := m.store.InsertExchange(persistCtx, ex, maxExchanges, m.cfg.MaxBodyBytes); err != nil {
@@ -485,6 +534,8 @@ func (m *Manager) executeScan(
 	if len(runCfg.AuthSequence) > 0 {
 		if err := scan.runner.RunAuthSequence(runCtx); err != nil {
 			runErr = fmt.Errorf("authentication failed: %w", err)
+		} else {
+			scrubber.UpdateFromRunnerConfig(runCfg)
 		}
 	}
 	if runErr == nil {
@@ -516,16 +567,25 @@ func (m *Manager) executeScan(
 	}
 
 	finalStatus := "completed"
+	incomplete := false
 	errMsg := ""
-	if runErr != nil {
-		if scan.stopRequested.Load() || errors.Is(runCtx.Err(), context.Canceled) {
+	switch {
+	case scan.stopRequested.Load():
+		finalStatus = "stopped"
+		incomplete = true
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		finalStatus = "timed_out"
+		incomplete = true
+		errMsg = "scan reached max_duration_sec timeout"
+	case runErr != nil:
+		if errors.Is(runCtx.Err(), context.Canceled) {
 			finalStatus = "stopped"
+			incomplete = true
 		} else {
 			finalStatus = "failed"
-			errMsg = EvidencePreview(runErr.Error(), 300)
+			incomplete = true
+			errMsg = scrubber.Scrub(EvidencePreview(runErr.Error(), 300))
 		}
-	} else if scan.stopRequested.Load() {
-		finalStatus = "stopped"
 	}
 
 	_ = m.store.FinishRun(
@@ -536,10 +596,13 @@ func (m *Manager) executeScan(
 		durationMs,
 		finalStats.TotalRequests,
 		finalStats.TotalPlanned,
-		int64(len(collector.Findings())),
+		scan.findingsCount.Load(),
 		errMsg,
-		string(statsB),
+		scrubber.Scrub(string(statsB)),
+		incomplete,
+		findingsTruncated.Load(),
 	)
+	_ = m.store.PruneOldRuns(persistCtx, m.cfg.MaxStoredRuns)
 }
 
 // GetStatus returns live status for an active scan or persisted status from SQLite.
@@ -554,16 +617,18 @@ func (m *Manager) GetStatus(ctx context.Context, runID string) (*ScanStatusResul
 	}
 
 	res := &ScanStatusResult{
-		RunID:         run.ID,
-		Status:        run.Status,
-		TargetURL:     run.TargetURL,
-		StartedAt:     run.StartedAt,
-		FinishedAt:    run.FinishedAt,
-		DurationMs:    run.DurationMs,
-		TotalRequests: run.TotalRequests,
-		TotalPlanned:  run.TotalPlanned,
-		FindingsCount: run.FindingsCount,
-		ErrorMessage:  run.ErrorMessage,
+		RunID:             run.ID,
+		Status:            run.Status,
+		TargetURL:         run.TargetURL,
+		StartedAt:         run.StartedAt,
+		FinishedAt:        run.FinishedAt,
+		DurationMs:        run.DurationMs,
+		TotalRequests:     run.TotalRequests,
+		TotalPlanned:      run.TotalPlanned,
+		FindingsCount:     run.FindingsCount,
+		ErrorMessage:      run.ErrorMessage,
+		Incomplete:        run.Incomplete,
+		FindingsTruncated: run.FindingsTruncated,
 	}
 
 	if isActive && scan != nil {
@@ -590,16 +655,18 @@ func (m *Manager) StopScan(ctx context.Context, runID string) (*ScanStatusResult
 			return nil, err
 		}
 		return &ScanStatusResult{
-			RunID:         run.ID,
-			Status:        run.Status,
-			TargetURL:     run.TargetURL,
-			StartedAt:     run.StartedAt,
-			FinishedAt:    run.FinishedAt,
-			DurationMs:    run.DurationMs,
-			TotalRequests: run.TotalRequests,
-			TotalPlanned:  run.TotalPlanned,
-			FindingsCount: run.FindingsCount,
-			ErrorMessage:  run.ErrorMessage,
+			RunID:             run.ID,
+			Status:            run.Status,
+			TargetURL:         run.TargetURL,
+			StartedAt:         run.StartedAt,
+			FinishedAt:        run.FinishedAt,
+			DurationMs:        run.DurationMs,
+			TotalRequests:     run.TotalRequests,
+			TotalPlanned:      run.TotalPlanned,
+			FindingsCount:     run.FindingsCount,
+			ErrorMessage:      run.ErrorMessage,
+			Incomplete:        run.Incomplete,
+			FindingsTruncated: run.FindingsTruncated,
 		}, nil
 	}
 

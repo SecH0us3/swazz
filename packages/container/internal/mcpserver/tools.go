@@ -13,6 +13,13 @@ import (
 	"strings"
 )
 
+const (
+	// MaxOverviewResponseBytes bounds overview tool JSON responses (64 KiB).
+	MaxOverviewResponseBytes = 64 * 1024
+	// MaxToolResponseBytes is the hard ceiling for any MCP tool response (256 KiB).
+	MaxToolResponseBytes = 256 * 1024
+)
+
 // ToolRegistry dispatches MCP tools/list and tools/call requests.
 type ToolRegistry struct {
 	manager *Manager
@@ -129,7 +136,7 @@ func (tr *ToolRegistry) Definitions() []ToolDefinition {
 				"properties": map[string]any{
 					"status": map[string]any{
 						"type": "string",
-						"enum": []string{"running", "completed", "stopped", "failed"},
+						"enum": []string{"running", "completed", "stopped", "timed_out", "failed"},
 					},
 					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
 					"offset": map[string]any{"type": "integer", "minimum": 0},
@@ -287,7 +294,7 @@ func (tr *ToolRegistry) Call(ctx context.Context, name string, rawArgs json.RawM
 		if err != nil {
 			return errResult(err.Error())
 		}
-		return okResult(map[string]any{"runs": runs, "total": total})
+		return okResult(capSliceResponse("runs", runs, total, args.Offset, false))
 
 	case "swazz_run_summary":
 		var args struct {
@@ -318,7 +325,7 @@ func (tr *ToolRegistry) Call(ctx context.Context, name string, rawArgs json.RawM
 		if err != nil {
 			return errResult(mapStoreErr(err))
 		}
-		return okResult(map[string]any{"findings": findings, "total": total})
+		return okResult(capSliceResponse("findings", findings, total, args.Offset, true))
 
 	case "swazz_finding_get":
 		var args struct {
@@ -353,7 +360,7 @@ func (tr *ToolRegistry) Call(ctx context.Context, name string, rawArgs json.RawM
 		if err != nil {
 			return errResult(mapStoreErr(err))
 		}
-		return okResult(map[string]any{"exchanges": exchanges, "total": total})
+		return okResult(capSliceResponse("exchanges", exchanges, total, args.Offset, true))
 
 	case "swazz_exchange_get":
 		var args struct {
@@ -381,6 +388,7 @@ func (tr *ToolRegistry) Call(ctx context.Context, name string, rawArgs json.RawM
 		if err != nil {
 			return errResult(mapStoreErr(err))
 		}
+		capDiffResponse(diff)
 		return okResult(diff)
 
 	default:
@@ -401,10 +409,74 @@ func mapStoreErr(err error) string {
 	return err.Error()
 }
 
+func capSliceResponse[T any](key string, items []T, total, offset int, untrusted bool) map[string]any {
+	if items == nil {
+		items = []T{}
+	}
+	truncated := false
+	build := func(cur []T, trunc bool) map[string]any {
+		hasMore := trunc || (offset+len(cur) < total)
+		m := map[string]any{
+			key:        cur,
+			"total":    total,
+			"has_more": hasMore,
+		}
+		if trunc {
+			m["truncated"] = true
+		}
+		if untrusted {
+			m["untrusted_target_data"] = true
+			m["security_notice"] = UntrustedDataNotice
+		}
+		return m
+	}
+
+	cur := items
+	for len(cur) > 0 {
+		m := build(cur, truncated)
+		b, err := json.Marshal(m)
+		if err == nil && len(b) <= MaxOverviewResponseBytes {
+			return m
+		}
+		truncated = true
+		nextLen := len(cur) / 2
+		if nextLen == len(cur) {
+			nextLen = len(cur) - 1
+		}
+		cur = cur[:nextLen]
+	}
+	return build(cur, truncated)
+}
+
+func capDiffResponse(diff *RunDiff) {
+	if diff == nil {
+		return
+	}
+	for {
+		b, err := json.Marshal(diff)
+		if err == nil && len(b) <= MaxOverviewResponseBytes {
+			return
+		}
+		if len(diff.NewFindings) == 0 && len(diff.FixedFindings) == 0 {
+			return
+		}
+		diff.Truncated = true
+		diff.HasMore = true
+		if len(diff.NewFindings) >= len(diff.FixedFindings) && len(diff.NewFindings) > 0 {
+			diff.NewFindings = diff.NewFindings[:len(diff.NewFindings)/2]
+		} else if len(diff.FixedFindings) > 0 {
+			diff.FixedFindings = diff.FixedFindings[:len(diff.FixedFindings)/2]
+		}
+	}
+}
+
 func okResult(v any) ToolCallResult {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return errResult(fmt.Sprintf("failed to marshal response: %v", err))
+	}
+	if len(b) > MaxToolResponseBytes {
+		return errResult(fmt.Sprintf("response exceeds maximum tool output size (%d bytes > %d bytes)", len(b), MaxToolResponseBytes))
 	}
 	return ToolCallResult{
 		Content: []ToolContent{{Type: "text", Text: string(b)}},

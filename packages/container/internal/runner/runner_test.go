@@ -1115,6 +1115,7 @@ func TestRunner_RunPreScanLLM(t *testing.T) {
 			AIGatewayURL:  ts.URL,
 			CFAigToken:    "test-token",
 		},
+		Security: swagger.SecurityConfig{AllowPrivateIPs: true},
 	}
 
 	r := New(cfg, &http.Client{})

@@ -44,35 +44,62 @@ func NewServer(in io.Reader, out io.Writer, manager *Manager, store *Store, vers
 // Run processes JSON-RPC messages from in until EOF, read error, or ctx cancellation.
 func (s *Server) Run(ctx context.Context) error {
 	type lineMsg struct {
-		data []byte
-		err  error
+		data    []byte
+		tooLong bool
+		err     error
 	}
 	lines := make(chan lineMsg, 16)
 
 	go func() {
 		defer close(lines)
-		scanner := bufio.NewScanner(s.in)
-		scanner.Buffer(make([]byte, 64*1024), MaxMessageBytes)
-		for scanner.Scan() {
-			raw := bytes.TrimSpace(scanner.Bytes())
-			if len(raw) == 0 {
+		reader := bufio.NewReaderSize(s.in, 64*1024)
+		for {
+			raw, tooLong, err := readLineLimited(reader, MaxMessageBytes)
+			if tooLong {
+				select {
+				case lines <- lineMsg{tooLong: true}:
+				case <-ctx.Done():
+					return
+				}
+				if err != nil {
+					if !errors.Is(err, io.EOF) {
+						select {
+						case lines <- lineMsg{err: err}:
+						case <-ctx.Done():
+						}
+					}
+					return
+				}
 				continue
 			}
-			cp := make([]byte, len(raw))
-			copy(cp, raw)
-			select {
-			case lines <- lineMsg{data: cp}:
-			case <-ctx.Done():
+			if len(raw) > 0 {
+				trimmed := bytes.TrimSpace(raw)
+				if len(trimmed) > 0 {
+					cp := make([]byte, len(trimmed))
+					copy(cp, trimmed)
+					select {
+					case lines <- lineMsg{data: cp}:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					select {
+					case lines <- lineMsg{err: err}:
+					case <-ctx.Done():
+					}
+				}
 				return
 			}
 		}
-		if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
-			select {
-			case lines <- lineMsg{err: err}:
-			case <-ctx.Done():
-			}
-		}
 	}()
+
+	const maxConcurrentToolCalls = 16
+	sem := make(chan struct{}, maxConcurrentToolCalls)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 
 	for {
 		select {
@@ -82,25 +109,54 @@ func (s *Server) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
+			if msg.tooLong {
+				_ = s.writeResponse(RPCResponse{
+					JSONRPC: JSONRPCVersion,
+					ID:      json.RawMessage("null"),
+					Error: &RPCError{
+						Code:    CodeInvalidRequest,
+						Message: "message exceeds maximum size limit (4 MiB)",
+					},
+				})
+				continue
+			}
 			if msg.err != nil {
-				if errors.Is(msg.err, bufio.ErrTooLong) {
-					_ = s.writeResponse(RPCResponse{
-						JSONRPC: JSONRPCVersion,
-						ID:      json.RawMessage("null"),
-						Error: &RPCError{
-							Code:    CodeInvalidRequest,
-							Message: "message exceeds maximum size limit (4 MiB)",
-						},
-					})
-				}
 				return msg.err
 			}
-			s.handleMessage(ctx, msg.data)
+			s.dispatchMessage(ctx, msg.data, sem, &wg)
 		}
 	}
 }
 
-func (s *Server) handleMessage(ctx context.Context, raw []byte) {
+func readLineLimited(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf []byte
+	tooLong := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if !tooLong {
+				if len(buf)+len(chunk) > maxBytes {
+					tooLong = true
+					buf = nil
+				} else {
+					buf = append(buf, chunk...)
+				}
+			}
+			continue
+		}
+		if !tooLong {
+			if len(buf)+len(chunk) > maxBytes {
+				tooLong = true
+				buf = nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		return buf, tooLong, err
+	}
+}
+
+func (s *Server) dispatchMessage(ctx context.Context, raw []byte, sem chan struct{}, wg *sync.WaitGroup) {
 	var req RPCRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		_ = s.writeResponse(RPCResponse{
@@ -175,7 +231,23 @@ func (s *Server) handleMessage(ctx context.Context, raw []byte) {
 				Message: "invalid tools/call params: name is required",
 			}
 		} else {
-			resp.Result = s.tools.Call(ctx, params.Name, params.Arguments)
+			select {
+			case sem <- struct{}{}:
+				wg.Add(1)
+				go func(reqID json.RawMessage, toolParams ToolCallParams) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					callResp := RPCResponse{
+						JSONRPC: JSONRPCVersion,
+						ID:      reqID,
+						Result:  s.tools.Call(ctx, toolParams.Name, toolParams.Arguments),
+					}
+					_ = s.writeResponse(callResp)
+				}(req.ID, params)
+				return
+			case <-ctx.Done():
+				return
+			}
 		}
 
 	default:

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"swazz-engine/internal/logger"
+	"swazz-engine/internal/security"
 )
 
 // maxGatewayErrorBytes caps how much of a non-200 response is read to find its error message.
@@ -44,6 +45,24 @@ func NewGatewayClient(gatewayURL, cfAigToken, apiKey string) *GatewayClient {
 		apiKey:     apiKey,
 		model:      "gemini-2.0-flash",
 		client:     &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// NewGatewayClientWithSSRF creates a Cloudflare AI Gateway client backed by an SSRF-protected http.Client.
+func NewGatewayClientWithSSRF(gatewayURL, cfAigToken, apiKey string, allowPrivateIPs bool) *GatewayClient {
+	return &GatewayClient{
+		gatewayURL: strings.TrimSuffix(gatewayURL, "/"),
+		cfAigToken: cfAigToken,
+		apiKey:     apiKey,
+		model:      "gemini-2.0-flash",
+		client:     security.NewSSRFProtectedClient(30*time.Second, allowPrivateIPs),
+	}
+}
+
+// CloseIdleConnections closes any idle connections on the underlying HTTP client.
+func (g *GatewayClient) CloseIdleConnections() {
+	if g != nil && g.client != nil {
+		g.client.CloseIdleConnections()
 	}
 }
 
