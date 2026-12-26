@@ -60,6 +60,42 @@ In MCP mode, pre-scan LLM batching (`use_llm_prepass`), external AI gateway / sm
 - **Resource (`resources/list`, `resources/read`)**:
   - `swazz://guide/quickstart` (`text/markdown`): cheat sheet of start modes, `endpoints` schema, defaults, all 10 tools, CLI flags, and security limits.
 
+### One-Command Client Setup (`install`, `uninstall`, `status`) {#client-install}
+
+Instead of editing client config files by hand, you can register, inspect, or remove the `swazz-engine mcp` entry automatically:
+
+```bash
+# Auto-detect installed clients (user scope)
+swazz-engine mcp install --allow-private-ips
+
+# Target a specific client or project-scoped config (defaults to claude-code -> ./.mcp.json)
+swazz-engine mcp install --client cursor
+swazz-engine mcp install --scope project --dry-run
+
+# Inspect registration status without exposing other MCP servers
+swazz-engine mcp status --json
+
+# Remove the swazz entry from client configs
+swazz-engine mcp uninstall --client claude-code
+```
+
+Supported `--client` values: `claude-code`, `claude-desktop`, `cursor`, `antigravity`, `windsurf`, `vscode` (uses the `"servers"` root key), and `codex` (section-aware TOML `[mcp_servers.<name>]`).
+
+| Flag | Commands | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--client <name>` | `install`, `uninstall`, `status` | `auto` (`all` for `status`) | Target client ID, `auto`, or `all` (creates configs for all 7 clients even if not installed). |
+| `--scope <scope>` | `install`, `uninstall`, `status` | `user` (`all` for `status`) | Config scope: `user`, `project`, or `all` (`status` only). |
+| `--name <name>` | `install`, `uninstall`, `status` | `swazz` | Server entry name (`^[a-zA-Z0-9_-]{1,64}$`). |
+| `--allow-private-ips` | `install` | `false` | Add `--allow-private-ips` to the configured server `args`. |
+| `--db <path>` | `install` | `""` | Add `--db <path>` to the configured server `args`. |
+| `--enable-waf-check` | `install` | `false` | Add `--enable-waf-check` to the configured server `args`. |
+| `--command <path>` | `install` | auto-resolved | Override the `swazz-engine` binary path written to config. |
+| `--dry-run` | `install`, `uninstall` | `false` | Preview changes without writing any files. |
+| `--force` | `install`, `uninstall` | `false` | Overwrite or remove an existing non-swazz entry with the same `--name`. |
+| `--json` | `install`, `uninstall`, `status` | `false` | Emit structured JSON output (never prints other servers' entries). |
+
+Config writes are atomic (`temp` + `fsync` + concurrent-modification check + `rename`, `0600` for new files), preserve existing permissions, custom fields (`env`, `disabled`, etc.), and dotfile symlinks, honor `CODEX_HOME` and `CLAUDE_CONFIG_DIR` overrides, and fail closed on malformed JSON or TOML without modifying the file or leaking raw values.
+
 ### Client Configuration Example (Claude Desktop / Cursor / Antigravity)
 
 ```json

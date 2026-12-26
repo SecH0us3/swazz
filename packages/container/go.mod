@@ -8,6 +8,7 @@ require (
 	github.com/chromedp/chromedp v0.24.8
 	github.com/google/uuid v1.6.0
 	github.com/manifoldco/promptui v0.9.0
+	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/pquerna/otp v1.5.0
 	github.com/securego/gosec/v2 v2.31.0
 	github.com/stretchr/testify v1.12.1

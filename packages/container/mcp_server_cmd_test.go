@@ -417,3 +417,66 @@ func TestMCPCommand_E2E_SSRFBlockedWithoutAllowPrivateIPs(t *testing.T) {
 	assert.Contains(t, combined, "SSRF", "expected explicit SSRF block indicator in scan status or exchanges: status=%s exchanges=%s", string(statusJSON), string(exJSON))
 	proc.closeAndWait(t)
 }
+
+func TestMCPSubcommandsCLI(t *testing.T) {
+	bin := buildSwazzEngineBinary(t)
+	home := t.TempDir()
+	work := t.TempDir()
+
+	runCLI := func(args ...string) (string, string, error) {
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = work
+		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
+	}
+
+	t.Run("unknown_subcommand_fails", func(t *testing.T) {
+		_, stderr, err := runCLI("mcp", "bogus")
+		require.Error(t, err)
+		assert.Contains(t, stderr, "unknown mcp subcommand")
+	})
+
+	t.Run("help_succeeds", func(t *testing.T) {
+		stdout, _, err := runCLI("mcp", "--help")
+		require.NoError(t, err)
+		assert.Contains(t, stdout, "swazz-engine mcp install")
+	})
+
+	t.Run("install_dry_run_and_lifecycle", func(t *testing.T) {
+		stdout, _, err := runCLI("mcp", "install", "--client", "claude-code", "--dry-run", "--json")
+		require.NoError(t, err)
+		var dryOut struct {
+			Action  string `json:"action"`
+			DryRun  bool   `json:"dry_run"`
+			Results []struct {
+				Status string `json:"status"`
+			} `json:"results"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(stdout), &dryOut))
+		assert.Equal(t, "install", dryOut.Action)
+		assert.True(t, dryOut.DryRun)
+		require.Len(t, dryOut.Results, 1)
+		assert.Equal(t, "dry_run", dryOut.Results[0].Status)
+		_, statErr := os.Stat(filepath.Join(home, ".claude.json"))
+		assert.True(t, os.IsNotExist(statErr), "dry-run must not create config file")
+
+		_, _, err = runCLI("mcp", "install", "--client", "claude-code", "--allow-private-ips")
+		require.NoError(t, err)
+
+		stOut, _, err := runCLI("mcp", "status", "--client", "claude-code", "--scope", "user", "--json")
+		require.NoError(t, err)
+		assert.Contains(t, stOut, `"status": "present"`)
+		assert.Contains(t, stOut, `"--allow-private-ips"`)
+
+		_, _, err = runCLI("mcp", "uninstall", "--client", "claude-code")
+		require.NoError(t, err)
+
+		stAfter, _, err := runCLI("mcp", "status", "--client", "claude-code", "--scope", "user", "--json")
+		require.NoError(t, err)
+		assert.Contains(t, stAfter, `"status": "absent"`)
+	})
+}
