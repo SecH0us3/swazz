@@ -69,15 +69,29 @@ type InitializeResult struct {
 	ProtocolVersion string             `json:"protocolVersion"`
 	Capabilities    ServerCapabilities `json:"capabilities"`
 	ServerInfo      ServerInfo         `json:"serverInfo"`
+	Instructions    string             `json:"instructions,omitempty"`
 }
 
 // ServerCapabilities declares supported MCP capabilities.
 type ServerCapabilities struct {
-	Tools *ToolsCapability `json:"tools,omitempty"`
+	Tools     *ToolsCapability     `json:"tools,omitempty"`
+	Prompts   *PromptsCapability   `json:"prompts,omitempty"`
+	Resources *ResourcesCapability `json:"resources,omitempty"`
 }
 
 // ToolsCapability declares tool-listing capabilities.
 type ToolsCapability struct {
+	ListChanged bool `json:"listChanged"`
+}
+
+// PromptsCapability declares prompt-listing capabilities.
+type PromptsCapability struct {
+	ListChanged bool `json:"listChanged"`
+}
+
+// ResourcesCapability declares resource-listing and subscription capabilities.
+type ResourcesCapability struct {
+	Subscribe   bool `json:"subscribe"`
 	ListChanged bool `json:"listChanged"`
 }
 
@@ -115,4 +129,71 @@ type ToolContent struct {
 type ToolCallResult struct {
 	Content []ToolContent `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
+}
+
+// PromptArgument describes a single argument accepted by an MCP prompt.
+type PromptArgument struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
+
+// PromptDefinition describes an MCP prompt returned by prompts/list.
+type PromptDefinition struct {
+	Name        string           `json:"name"`
+	Description string           `json:"description,omitempty"`
+	Arguments   []PromptArgument `json:"arguments,omitempty"`
+}
+
+// PromptsListResult is returned by prompts/list.
+type PromptsListResult struct {
+	Prompts []PromptDefinition `json:"prompts"`
+}
+
+// PromptGetParams holds parameters for prompts/get.
+type PromptGetParams struct {
+	Name      string            `json:"name"`
+	Arguments map[string]string `json:"arguments,omitempty"`
+}
+
+// PromptMessage represents a single message in a prompts/get response.
+type PromptMessage struct {
+	Role    string      `json:"role"`
+	Content ToolContent `json:"content"`
+}
+
+// PromptGetResult is returned by prompts/get.
+type PromptGetResult struct {
+	Description string          `json:"description,omitempty"`
+	Messages    []PromptMessage `json:"messages"`
+}
+
+// ResourceDefinition describes a static or dynamic MCP resource.
+type ResourceDefinition struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+}
+
+// ResourcesListResult is returned by resources/list.
+type ResourcesListResult struct {
+	Resources []ResourceDefinition `json:"resources"`
+}
+
+// ResourceReadParams holds parameters for resources/read.
+type ResourceReadParams struct {
+	URI string `json:"uri"`
+}
+
+// ResourceContent represents a single resource body returned by resources/read.
+type ResourceContent struct {
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType,omitempty"`
+	Text     string `json:"text"`
+}
+
+// ResourcesReadResult is returned by resources/read.
+type ResourcesReadResult struct {
+	Contents []ResourceContent `json:"contents"`
 }

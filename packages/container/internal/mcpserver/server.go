@@ -12,12 +12,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
+	"time"
 )
 
 // MaxMessageBytes bounds incoming JSON-RPC messages (4 MiB) instead of
 // bufio.Scanner's 64 KiB default.
 const MaxMessageBytes = 4 * 1024 * 1024
+
+const shutdownWaitTimeout = 5 * time.Second
 
 // Server implements newline-delimited JSON-RPC 2.0 over stdin/stdout for MCP.
 type Server struct {
@@ -43,6 +47,7 @@ func NewServer(in io.Reader, out io.Writer, manager *Manager, store *Store, vers
 
 // Run processes JSON-RPC messages from in until EOF, read error, or ctx cancellation.
 func (s *Server) Run(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(ctx)
 	type lineMsg struct {
 		data    []byte
 		tooLong bool
@@ -58,14 +63,14 @@ func (s *Server) Run(ctx context.Context) error {
 			if tooLong {
 				select {
 				case lines <- lineMsg{tooLong: true}:
-				case <-ctx.Done():
+				case <-runCtx.Done():
 					return
 				}
 				if err != nil {
 					if !errors.Is(err, io.EOF) {
 						select {
 						case lines <- lineMsg{err: err}:
-						case <-ctx.Done():
+						case <-runCtx.Done():
 						}
 					}
 					return
@@ -79,7 +84,7 @@ func (s *Server) Run(ctx context.Context) error {
 					copy(cp, trimmed)
 					select {
 					case lines <- lineMsg{data: cp}:
-					case <-ctx.Done():
+					case <-runCtx.Done():
 						return
 					}
 				}
@@ -88,7 +93,7 @@ func (s *Server) Run(ctx context.Context) error {
 				if !errors.Is(err, io.EOF) {
 					select {
 					case lines <- lineMsg{err: err}:
-					case <-ctx.Done():
+					case <-runCtx.Done():
 					}
 				}
 				return
@@ -99,11 +104,23 @@ func (s *Server) Run(ctx context.Context) error {
 	const maxConcurrentToolCalls = 16
 	sem := make(chan struct{}, maxConcurrentToolCalls)
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	// LIFO: cancel() runs first on return (including stdin EOF), then we wait boundedly for workers.
+	defer func() {
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(shutdownWaitTimeout):
+		}
+	}()
+	defer cancel()
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			return nil
 		case msg, ok := <-lines:
 			if !ok {
@@ -123,7 +140,7 @@ func (s *Server) Run(ctx context.Context) error {
 			if msg.err != nil {
 				return msg.err
 			}
-			s.dispatchMessage(ctx, msg.data, sem, &wg)
+			s.dispatchMessage(runCtx, msg.data, sem, &wg)
 		}
 	}
 }
@@ -207,12 +224,15 @@ func (s *Server) dispatchMessage(ctx context.Context, raw []byte, sem chan struc
 		resp.Result = InitializeResult{
 			ProtocolVersion: protoVer,
 			Capabilities: ServerCapabilities{
-				Tools: &ToolsCapability{ListChanged: false},
+				Tools:     &ToolsCapability{ListChanged: false},
+				Prompts:   &PromptsCapability{ListChanged: false},
+				Resources: &ResourcesCapability{Subscribe: false, ListChanged: false},
 			},
 			ServerInfo: ServerInfo{
 				Name:    "swazz-mcp",
 				Version: s.version,
 			},
+			Instructions: serverInstructions,
 		}
 
 	case "ping":
@@ -221,6 +241,42 @@ func (s *Server) dispatchMessage(ctx context.Context, raw []byte, sem chan struc
 	case "tools/list":
 		resp.Result = ToolsListResult{
 			Tools: s.tools.Definitions(),
+		}
+
+	case "prompts/list":
+		resp.Result = PromptsListResult{
+			Prompts: listPrompts(),
+		}
+
+	case "prompts/get":
+		var params PromptGetParams
+		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
+			resp.Error = &RPCError{
+				Code:    CodeInvalidParams,
+				Message: "invalid prompts/get params: name is required",
+			}
+		} else if promptRes, rpcErr := getPrompt(params.Name, params.Arguments); rpcErr != nil {
+			resp.Error = rpcErr
+		} else {
+			resp.Result = promptRes
+		}
+
+	case "resources/list":
+		resp.Result = ResourcesListResult{
+			Resources: listResources(),
+		}
+
+	case "resources/read":
+		var params ResourceReadParams
+		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.URI) == "" {
+			resp.Error = &RPCError{
+				Code:    CodeInvalidParams,
+				Message: "invalid resources/read params: uri is required",
+			}
+		} else if readRes, rpcErr := readResource(params.URI); rpcErr != nil {
+			resp.Error = rpcErr
+		} else {
+			resp.Result = readRes
 		}
 
 	case "tools/call":

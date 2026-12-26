@@ -107,12 +107,25 @@ func (c *CliConfig) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
+// BuildOptions controls local-file and spec-loading behavior for BuildRunnerConfigWithOptions.
+type BuildOptions struct {
+	// StrictLocalFiles enforces regular-file checks and size caps on local spec/proto reads (used in MCP mode).
+	StrictLocalFiles bool
+	// MaxLocalFileBytes overrides MaxLocalSpecBytes when StrictLocalFiles is true.
+	MaxLocalFileBytes int64
+}
+
 func BuildRunnerConfig(cliCfg *CliConfig) (*swagger.Config, error) {
-	return BuildRunnerConfigWithContext(context.Background(), cliCfg)
+	return BuildRunnerConfigWithOptions(context.Background(), cliCfg, BuildOptions{})
 }
 
 // BuildRunnerConfigWithContext validates cliCfg and fetches remote/local specs using ctx.
 func BuildRunnerConfigWithContext(ctx context.Context, cliCfg *CliConfig) (*swagger.Config, error) {
+	return BuildRunnerConfigWithOptions(ctx, cliCfg, BuildOptions{})
+}
+
+// BuildRunnerConfigWithOptions validates cliCfg and fetches remote/local specs using ctx and opts.
+func BuildRunnerConfigWithOptions(ctx context.Context, cliCfg *CliConfig, opts BuildOptions) (*swagger.Config, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -280,17 +293,8 @@ func BuildRunnerConfigWithContext(ctx context.Context, cliCfg *CliConfig) (*swag
 				}
 
 				if strings.HasSuffix(strings.ToLower(urlStr), ".proto") {
-					parsedProto, errProto := proto.ParseProtoFile(urlStr, cliCfg.BaseURL)
-					if errProto == nil {
-						resChan <- specResult{
-							urlStr:    urlStr,
-							endpoints: parsedProto.Endpoints,
-							basePath:  parsedProto.BasePath,
-						}
-						return
-					}
 					if strings.HasPrefix(urlStr, "http://") || strings.HasPrefix(urlStr, "https://") {
-						specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs)
+						specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs, opts)
 						if fetchErr == nil {
 							if parsedProtoBytes, errBytes := proto.ParseProtoBytes(urlStr, specRaw, cliCfg.BaseURL); errBytes == nil {
 								resChan <- specResult{
@@ -301,12 +305,41 @@ func BuildRunnerConfigWithContext(ctx context.Context, cliCfg *CliConfig) (*swag
 								return
 							}
 						}
+						resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, fetchErr)}
+						return
+					}
+					if opts.StrictLocalFiles {
+						rawProto, readErr := ReadRegularFileLimited(urlStr, opts.MaxLocalFileBytes)
+						if readErr != nil {
+							resChan <- specResult{err: fmt.Errorf("failed to read proto file (%s): %w", urlStr, readErr)}
+							return
+						}
+						parsedProto, errProto := proto.ParseProtoBytes(urlStr, rawProto, cliCfg.BaseURL)
+						if errProto != nil {
+							resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, errProto)}
+							return
+						}
+						resChan <- specResult{
+							urlStr:    urlStr,
+							endpoints: parsedProto.Endpoints,
+							basePath:  parsedProto.BasePath,
+						}
+						return
+					}
+					parsedProto, errProto := proto.ParseProtoFile(urlStr, cliCfg.BaseURL)
+					if errProto == nil {
+						resChan <- specResult{
+							urlStr:    urlStr,
+							endpoints: parsedProto.Endpoints,
+							basePath:  parsedProto.BasePath,
+						}
+						return
 					}
 					resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, errProto)}
 					return
 				}
 
-				specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs)
+				specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs, opts)
 
 				var parsed *swagger.ParseResult
 				var parseErr error

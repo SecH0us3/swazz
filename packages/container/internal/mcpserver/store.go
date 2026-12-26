@@ -68,7 +68,7 @@ func OpenStore(dbPath string) (*Store, error) {
 				return nil, fmt.Errorf("refusing to open non-regular database path: %s", cleanPath)
 			}
 		} else if errors.Is(err, os.ErrNotExist) {
-			f, createErr := os.OpenFile(cleanPath, os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- validated non-symlink local DB path
+			f, createErr := createStoreFileExclusive(cleanPath)
 			if createErr != nil {
 				return nil, fmt.Errorf("create database file: %w", createErr)
 			}
@@ -403,7 +403,7 @@ func (s *Store) ReconcileStaleRuns(ctx context.Context) error {
 	nowMs := time.Now().UnixMilli()
 	selfPID := os.Getpid()
 	for _, c := range candidates {
-		stale := c.pid <= 0 || c.pid == selfPID || !isProcessAlive(c.pid) || (c.exp > 0 && c.exp < nowMs)
+		stale := c.pid <= 0 || c.pid == selfPID || !isProcessAlive(c.pid)
 		if !stale {
 			continue
 		}

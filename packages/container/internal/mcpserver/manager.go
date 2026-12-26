@@ -214,6 +214,7 @@ func (m *Manager) StartScan(ctx context.Context, req ScanStartRequest) (*ScanSta
 		Security: swagger.SecurityConfig{
 			AllowPrivateIPs: m.cfg.AllowPrivateIPs,
 		},
+		Settings: swagger.DefaultSettings(),
 	}
 
 	if req.ConfigPath != "" {
@@ -294,10 +295,13 @@ func (m *Manager) StartScan(ctx context.Context, req ScanStartRequest) (*ScanSta
 	}
 	applyMCPSecurityDefaults(&cliCfg.Settings, &cliCfg.Security)
 
-	runCfg, err := config.BuildRunnerConfigWithContext(ctx, &cliCfg)
+	runCfg, err := config.BuildRunnerConfigWithOptions(ctx, &cliCfg, config.BuildOptions{
+		StrictLocalFiles:  true,
+		MaxLocalFileBytes: config.MaxLocalSpecBytes,
+	})
 	if err != nil {
 		// Sanitize error so local file contents or URL credentials are never echoed back.
-		return nil, fmt.Errorf("failed to build scan config: %s", scrubber.Scrub(EvidencePreview(err.Error(), 240)))
+		return nil, fmt.Errorf("failed to build scan config: %s", EvidencePreview(scrubber.Scrub(err.Error()), 240))
 	}
 	// Re-enforce fail-closed MCP security settings on built RunnerConfig.
 	applyMCPSecurityDefaults(&runCfg.Settings, &runCfg.Security)
@@ -416,11 +420,21 @@ func (m *Manager) executeScan(
 	)
 
 	persistCtx := context.WithoutCancel(runCtx)
+	var lastAuthVersion atomic.Uint64
+	syncScrubber := func() {
+		v := scan.runner.AuthVersion()
+		if v != lastAuthVersion.Load() {
+			lastAuthVersion.Store(v)
+			h, c, vars := scan.runner.SnapshotAuthConfig()
+			scrubber.UpdateFromAuthSnapshot(h, c, vars)
+		}
+	}
 	go func() {
 		defer close(consumerDone)
 		for evt := range eventsCh {
 			switch evt.Type {
 			case runner.EventResult:
+				syncScrubber()
 				res, ok := evt.Data.(*swagger.FuzzResult)
 				if !ok || res == nil {
 					continue
@@ -535,7 +549,7 @@ func (m *Manager) executeScan(
 		if err := scan.runner.RunAuthSequence(runCtx); err != nil {
 			runErr = fmt.Errorf("authentication failed: %w", err)
 		} else {
-			scrubber.UpdateFromRunnerConfig(runCfg)
+			syncScrubber()
 		}
 	}
 	if runErr == nil {
@@ -553,6 +567,7 @@ func (m *Manager) executeScan(
 	}
 	scan.runner.Unsubscribe(eventsCh)
 	<-consumerDone
+	syncScrubber()
 
 	finalStats := scan.runner.GetStats()
 	if finalStats.TotalRequests == 0 && lastStats.TotalRequests > 0 {
@@ -584,7 +599,7 @@ func (m *Manager) executeScan(
 		} else {
 			finalStatus = "failed"
 			incomplete = true
-			errMsg = scrubber.Scrub(EvidencePreview(runErr.Error(), 300))
+			errMsg = EvidencePreview(scrubber.Scrub(runErr.Error()), 300)
 		}
 	}
 
@@ -598,7 +613,7 @@ func (m *Manager) executeScan(
 		finalStats.TotalPlanned,
 		scan.findingsCount.Load(),
 		errMsg,
-		scrubber.Scrub(string(statsB)),
+		string(statsB),
 		incomplete,
 		findingsTruncated.Load(),
 	)

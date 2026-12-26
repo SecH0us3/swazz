@@ -35,7 +35,19 @@ swazz-engine mcp [options]
 
 Tools are designed to keep AI context windows small: overview tools return aggregates and short previews (`<= 200` chars) without HTTP bodies, cap JSON responses at `64 KiB` (`truncated: true`, `has_more: true` when trimmed), and detail tools enforce `max_body_bytes` (default `4096`, max `16384`). Target-derived responses mark payloads with `"untrusted_target_data": true`.
 
-In MCP mode, pre-scan LLM batching (`use_llm_prepass`), external AI gateway / smart triage calls, OOB callbacks, custom proxy lists, and external WAF fingerprinting (`waf.secmy.app`) are disabled by default so scans remain offline-capable and never leak operator API keys or target URLs. Local `config_path` and OpenAPI spec reads require regular files (`<= 10 MiB`), and all configured secrets, auth tokens, URL credentials, and query parameter values are scrubbed before SQLite persistence or MCP output.
+In MCP mode, pre-scan LLM batching (`use_llm_prepass`), external AI gateway / smart triage calls, OOB callbacks, custom proxy lists, and external WAF fingerprinting (`waf.secmy.app`) are disabled by default so scans remain offline-capable and never leak operator API keys or target URLs. Local `config_path`, `.proto`, and OpenAPI spec reads require regular target files (`<= 10 MiB`, following symlinks only when the resolved target is a regular file), and all configured secrets, auth tokens, URL credentials, and query parameter values are scrubbed before SQLite persistence or MCP output.
+
+### Built-in Quickstart (`instructions`, `prompts`, `resources`)
+
+`swazz-engine mcp` advertises three MCP 2024-11-05 onboarding primitives during `initialize`:
+
+- **`initialize.instructions`**: Compact workflow guide covering the 3 scan start modes, progressive-disclosure tool loop, `--allow-private-ips`, and `untrusted_target_data` handling.
+- **Prompts (`prompts/list`, `prompts/get`)**:
+  - `quick_api_audit` (optional `target_url`, `swagger_url`): bounded scan + severity triage workflow.
+  - `triage_latest_run` (optional `run_id`): summarize and inspect findings from an existing run.
+  - `verify_fixes` (required `base_run_id`, optional `target_url`, `swagger_url`): re-scan and diff against a baseline run.
+- **Resource (`resources/list`, `resources/read`)**:
+  - `swazz://guide/quickstart` (`text/markdown`): cheat sheet of start modes, `endpoints` schema, defaults, all 10 tools, CLI flags, and security limits.
 
 - `swazz_scan_start`: Start a scan from `target_url`, `swagger_url`, `config_path`, or inline `endpoints`. Rejects `allow_private_ips` in tool arguments and rejects `config_path` files containing `mcp_server.type == "stdio"`.
 - `swazz_scan_status`: Poll live or final run status, request counts, and progress.

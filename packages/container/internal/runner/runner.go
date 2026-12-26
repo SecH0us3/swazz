@@ -25,6 +25,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"regexp"
@@ -173,6 +174,7 @@ type Runner struct {
 	csrfMu          sync.RWMutex
 	activeCSRFToken string
 	lastProbeTime   time.Time
+	authVersion     atomic.Uint64
 
 	// Per-run baselines, results, and concurrency control.
 	sizeBaselines  *sync.Map
@@ -655,6 +657,20 @@ func (r *Runner) LockConfig()    { r.configMu.Lock() }
 func (r *Runner) UnlockConfig() {
 	r.configMu.Unlock()
 	r.updateReplacer()
+}
+
+// AuthVersion returns a monotonically increasing counter bumped whenever
+// RunAuthSequence updates the runner's active credentials.
+func (r *Runner) AuthVersion() uint64 {
+	return r.authVersion.Load()
+}
+
+// SnapshotAuthConfig returns a thread-safe copy of the runner's active
+// GlobalHeaders, Cookies, and Variables.
+func (r *Runner) SnapshotAuthConfig() (map[string]string, map[string]string, map[string]any) {
+	r.configMu.RLock()
+	defer r.configMu.RUnlock()
+	return maps.Clone(r.config.GlobalHeaders), maps.Clone(r.config.Cookies), maps.Clone(r.config.Variables)
 }
 
 func (r *Runner) LockResults()   { r.resultsMu.Lock() }
