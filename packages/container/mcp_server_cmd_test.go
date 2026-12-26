@@ -30,9 +30,16 @@ import (
 
 var (
 	buildBinOnce sync.Once
+	builtBinDir  string
 	builtBinPath string
 	builtBinErr  error
 )
+
+func cleanupBuiltSwazzEngineBinary() {
+	if builtBinDir != "" {
+		_ = os.RemoveAll(builtBinDir)
+	}
+}
 
 func buildSwazzEngineBinary(t *testing.T) string {
 	t.Helper()
@@ -42,6 +49,7 @@ func buildSwazzEngineBinary(t *testing.T) string {
 			builtBinErr = err
 			return
 		}
+		builtBinDir = tmpDir
 		binName := "swazz-engine"
 		if runtime.GOOS == "windows" {
 			binName += ".exe"

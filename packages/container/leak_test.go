@@ -6,11 +6,15 @@
 package main
 
 import (
+	"os"
 	"testing"
 
 	"go.uber.org/goleak"
 )
 
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(m)
+	goleak.VerifyTestMain(m, goleak.Cleanup(func(code int) {
+		cleanupBuiltSwazzEngineBinary()
+		os.Exit(code)
+	}))
 }
