@@ -102,7 +102,7 @@ See [DOCKER.md](https://github.com/SecH0us3/swazz/blob/master/DOCKER.md) for con
 
 ### Homebrew (macOS & Linux) {#homebrew-macos--linux}
 
-On macOS (Apple Silicon / Intel) and Linux (`amd64` / `arm64`), you can install `swazz-engine` (and the `swazz` symlink) via Homebrew once the initial release PR for `v1.3.0` is merged into `master`:
+On macOS (Apple Silicon / Intel) and Linux (`amd64` / `arm64`), you can install `swazz-engine` (and the `swazz` symlink) via Homebrew:
 
 ```bash
 brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
