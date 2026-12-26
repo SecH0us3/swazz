@@ -1,6 +1,6 @@
 {
   "name": "swazz",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Smart API Fuzzer — find crashes before your users do",
   "workspaces": [
