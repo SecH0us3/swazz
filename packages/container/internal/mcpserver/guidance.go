@@ -16,7 +16,7 @@ const serverInstructions = `Swazz Local MCP Server — free, offline-capable API
 
 Start modes for swazz_scan_start:
 1. OpenAPI/GraphQL/Proto/HAR/Postman spec: pass swagger_url (plus optional target_url override).
-2. Manual endpoints: pass target_url + endpoints ([{method, path, query_params, schema}]).
+2. Manual endpoints: pass target_url + endpoints ([{method, path, queryParams, schema}]).
 3. Full CLI config: pass config_path (JSON/JSONC, regular file <= 10 MiB; stdio mcp_server rejected).
 
 Context-saving workflow:
@@ -178,7 +178,7 @@ const quickstartGuideMarkdown = `# Swazz Local MCP Quickstart
 
 ## 1. Three Scan Start Modes (` + "`swazz_scan_start`" + `)
 1. **Spec URL / File (` + "`swagger_url`" + `)**: OpenAPI 2.0/3.x, GraphQL introspection, ` + "`.proto`" + `, HAR, or Postman collection (optional ` + "`target_url`" + ` override).
-2. **Inline Endpoints (` + "`target_url`" + ` + ` + "`endpoints`" + `)**: Array of ` + "`{method, path, query_params, header_params, path_params, schema}`" + `.
+2. **Inline Endpoints (` + "`target_url`" + ` + ` + "`endpoints`" + `)**: Array of ` + "`{method, path, queryParams, headerParams, pathParams, schema}`" + `.
 3. **Config File (` + "`config_path`" + `)**: Local JSON/JSONC regular file (` + "`<= 10 MiB`" + `); ` + "`mcp_server.type == \"stdio\"`" + ` is rejected.
 
 ## 2. Defaults & Bounds

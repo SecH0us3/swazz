@@ -58,6 +58,16 @@ func (tr *ToolRegistry) Definitions() []ToolDefinition {
 						"description": "Inline endpoint definitions when not using swagger_url.",
 						"items": map[string]any{
 							"type": "object",
+							"properties": map[string]any{
+								"method":       map[string]any{"type": "string", "description": "HTTP method (GET, POST, PUT, DELETE, etc.)."},
+								"path":         map[string]any{"type": "string", "description": "Endpoint path (e.g. /users/{id})."},
+								"contentType":  map[string]any{"type": "string", "description": "Request Content-Type (e.g. application/json)."},
+								"queryParams":  map[string]any{"type": "object", "description": "Query parameter schemas keyed by parameter name."},
+								"headerParams": map[string]any{"type": "object", "description": "Header parameter schemas keyed by header name."},
+								"pathParams":   map[string]any{"type": "object", "description": "Path parameter schemas keyed by parameter name."},
+								"schema":       map[string]any{"type": "object", "description": "JSON Schema for request body."},
+								"example":      map[string]any{"description": "Example request payload."},
+							},
 						},
 					},
 					"headers": map[string]any{

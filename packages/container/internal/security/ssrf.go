@@ -142,7 +142,6 @@ func NewSSRFProtectedTransport(allowPrivate bool) http.RoundTripper {
 	}
 
 	t := &http.Transport{
-		Proxy:       http.ProxyFromEnvironment,
 		DialContext: guardDial(newDialer().DialContext),
 	}
 	ConfigureTransport(t)

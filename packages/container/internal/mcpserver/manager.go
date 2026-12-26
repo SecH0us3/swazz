@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -248,6 +250,10 @@ func (m *Manager) StartScan(ctx context.Context, req ScanStartRequest) (*ScanSta
 		for k, v := range req.Headers {
 			cliCfg.Headers[k] = v
 		}
+	}
+
+	if err := validateMCPConfigURLs(req, &cliCfg); err != nil {
+		return nil, err
 	}
 
 	scrubber := NewSecretScrubber()
@@ -726,6 +732,84 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func isURLCandidate(s string) bool {
+	if strings.Contains(s, "://") {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(s))
+	for _, prefix := range []string{"http://", "https://", "ws://", "wss://", "grpc://", "grpcs://"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateMCPURL(raw, fieldName string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid URL in %s", fieldName)
+	}
+	if u.Host != "" {
+		if p := u.Port(); p != "" {
+			portNum, convErr := strconv.Atoi(p)
+			if convErr != nil || portNum < 1 || portNum > 65535 {
+				return fmt.Errorf("invalid URL in %s", fieldName)
+			}
+		}
+	}
+	return nil
+}
+
+func validateMCPConfigURLs(req ScanStartRequest, cliCfg *config.CliConfig) error {
+	if req.TargetURL != "" {
+		if err := validateMCPURL(req.TargetURL, "target_url"); err != nil {
+			return err
+		}
+	}
+	if cliCfg.BaseURL != "" {
+		if err := validateMCPURL(cliCfg.BaseURL, "base_url"); err != nil {
+			return err
+		}
+	}
+	if req.SwaggerURL != "" && isURLCandidate(req.SwaggerURL) {
+		if err := validateMCPURL(req.SwaggerURL, "swagger_url"); err != nil {
+			return err
+		}
+	}
+	for _, u := range cliCfg.SwaggerURLs {
+		if u != "" && isURLCandidate(u) {
+			if err := validateMCPURL(u, "swagger_urls"); err != nil {
+				return err
+			}
+		}
+	}
+	for _, u := range cliCfg.SwaggerURLsAlias {
+		if u != "" && isURLCandidate(u) {
+			if err := validateMCPURL(u, "_swagger_urls"); err != nil {
+				return err
+			}
+		}
+	}
+	for _, step := range cliCfg.AuthSequence {
+		if step.URL != "" {
+			if err := validateMCPURL(step.URL, "auth_sequence.url"); err != nil {
+				return err
+			}
+		}
+	}
+	for _, ident := range cliCfg.AuthIdentities {
+		for _, step := range ident.AuthSequence {
+			if step.URL != "" {
+				if err := validateMCPURL(step.URL, "auth_identities.auth_sequence.url"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func buildClassifierRules(r *swagger.RulesConfig) *classifier.RulesConfig {

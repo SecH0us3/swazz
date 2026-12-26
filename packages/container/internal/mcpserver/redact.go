@@ -39,8 +39,13 @@ var sensitiveSubstrings = []string{
 	"secret",
 	"key",
 	"password",
+	"passwd",
+	"pwd",
 	"session",
 	"cookie",
+	"jwt",
+	"sid",
+	"cred",
 }
 
 // IsSensitiveHeader reports whether a header name must be redacted before
@@ -280,15 +285,24 @@ func (sc *SecretScrubber) addSecretWithMinLenLocked(val string, minLen int) bool
 	return true
 }
 
-func isAuthCookieName(name string) bool {
+func isSensitiveName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
 		return false
 	}
-	if IsSensitiveHeader(lower, nil) {
-		return true
+	for _, sub := range sensitiveSubstrings {
+		if strings.Contains(lower, sub) {
+			return true
+		}
 	}
-	return strings.Contains(lower, "jwt") || strings.Contains(lower, "sid") || strings.Contains(lower, "csrf")
+	return false
+}
+
+func minSecretLenForName(name string) int {
+	if isSensitiveName(name) || IsSensitiveHeader(name, nil) {
+		return 3
+	}
+	return 8
 }
 
 func (sc *SecretScrubber) addAnyLocked(v any, depth int, minLen int) bool {
@@ -314,14 +328,22 @@ func (sc *SecretScrubber) addAnyLocked(v any, depth int, minLen int) bool {
 			}
 		}
 	case map[string]string:
-		for _, item := range val {
-			if sc.addSecretWithMinLenLocked(item, minLen) {
+		for k, item := range val {
+			itemMinLen := minLen
+			if isSensitiveName(k) {
+				itemMinLen = 3
+			}
+			if sc.addSecretWithMinLenLocked(item, itemMinLen) {
 				changed = true
 			}
 		}
 	case map[string]any:
-		for _, item := range val {
-			if sc.addAnyLocked(item, depth+1, minLen) {
+		for k, item := range val {
+			itemMinLen := minLen
+			if isSensitiveName(k) {
+				itemMinLen = 3
+			}
+			if sc.addAnyLocked(item, depth+1, itemMinLen) {
 				changed = true
 			}
 		}
@@ -333,30 +355,11 @@ func (sc *SecretScrubber) addURLLocked(rawURL string) bool {
 	if rawURL == "" {
 		return false
 	}
-	changed := false
-	if schemeIdx := strings.Index(rawURL, "://"); schemeIdx >= 0 {
-		rest := rawURL[schemeIdx+3:]
-		if atIdx := strings.IndexByte(rest, '@'); atIdx > 0 {
-			if sepIdx := strings.IndexAny(rest, "/?#"); sepIdx == -1 || atIdx < sepIdx {
-				userinfo := rest[:atIdx]
-				if sc.addSecretLocked(userinfo) {
-					changed = true
-				}
-				if colonIdx := strings.IndexByte(userinfo, ':'); colonIdx >= 0 {
-					if sc.addSecretLocked(userinfo[:colonIdx]) {
-						changed = true
-					}
-					if sc.addSecretLocked(userinfo[colonIdx+1:]) {
-						changed = true
-					}
-				}
-			}
-		}
-	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return changed
+		return false
 	}
+	changed := false
 	if u.User != nil {
 		if user := u.User.Username(); user != "" {
 			if sc.addSecretLocked(user) {
@@ -448,11 +451,7 @@ func (sc *SecretScrubber) AddFromCliConfig(cliCfg *config.CliConfig, reqHeaders 
 			if lower := strings.ToLower(strings.TrimSpace(k)); lower != "" {
 				sc.headerNames[lower] = ""
 			}
-			minLen := 8
-			if isAuthCookieName(k) {
-				minLen = 3
-			}
-			if sc.addSecretWithMinLenLocked(v, minLen) {
+			if sc.addSecretWithMinLenLocked(v, minSecretLenForName(k)) {
 				changed = true
 			}
 		}
@@ -529,11 +528,7 @@ func (sc *SecretScrubber) UpdateFromAuthSnapshot(headers, cookies map[string]str
 		if lower := strings.ToLower(strings.TrimSpace(k)); lower != "" {
 			sc.headerNames[lower] = ""
 		}
-		minLen := 8
-		if isAuthCookieName(k) {
-			minLen = 3
-		}
-		if sc.addSecretWithMinLenLocked(v, minLen) {
+		if sc.addSecretWithMinLenLocked(v, minSecretLenForName(k)) {
 			changed = true
 		}
 	}

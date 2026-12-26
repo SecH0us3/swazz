@@ -35,7 +35,18 @@ swazz-engine mcp [options]
 
 Tools are designed to keep AI context windows small: overview tools return aggregates and short previews (`<= 200` chars) without HTTP bodies, cap JSON responses at `64 KiB` (`truncated: true`, `has_more: true` when trimmed), and detail tools enforce `max_body_bytes` (default `4096`, max `16384`). Target-derived responses mark payloads with `"untrusted_target_data": true`.
 
-In MCP mode, pre-scan LLM batching (`use_llm_prepass`), external AI gateway / smart triage calls, OOB callbacks, custom proxy lists, and external WAF fingerprinting (`waf.secmy.app`) are disabled by default so scans remain offline-capable and never leak operator API keys or target URLs. Local `config_path`, `.proto`, and OpenAPI spec reads require regular target files (`<= 10 MiB`, following symlinks only when the resolved target is a regular file), and all configured secrets, auth tokens, URL credentials, and query parameter values are scrubbed before SQLite persistence or MCP output.
+In MCP mode, pre-scan LLM batching (`use_llm_prepass`), external AI gateway / smart triage calls, OOB callbacks, custom proxy lists, and external WAF fingerprinting (`waf.secmy.app`) are disabled by default so scans remain offline-capable and never leak operator API keys or target URLs. SSRF-protected requests in `swazz-engine mcp` go directly without using `HTTP_PROXY` or `HTTPS_PROXY`. Local `config_path`, `.proto`, and OpenAPI spec reads require regular target files (`<= 10 MiB`, following symlinks only when the resolved target is a regular file). All configured secrets, auth tokens, URL credentials, and query parameter values are scrubbed before SQLite persistence or MCP output (sensitive `variables` and `cookies` names such as `password`, `token`, `secret`, `key`, `auth`, `session`, `jwt`, `sid`, `cookie`, and `cred` use a 3-character minimum secret length, while generic non-sensitive names use an 8-character minimum).
+
+- `swazz_scan_start`: Start a scan from `target_url`, `swagger_url`, `config_path`, or inline `endpoints`. Rejects `allow_private_ips` in tool arguments and rejects `config_path` files containing `mcp_server.type == "stdio"`.
+- `swazz_scan_status`: Poll live or final run status, request counts, and progress.
+- `swazz_scan_stop`: Gracefully stop an active scan and persist partial results.
+- `swazz_runs_list`: List stored scan runs newest-first (no HTTP bodies).
+- `swazz_run_summary`: Aggregate severity counts, top rules, top endpoints, and status distribution (no HTTP bodies).
+- `swazz_findings_list`: Paginated findings with short `evidence_preview` (no full bodies).
+- `swazz_finding_get`: Detailed finding inspection with capped/sanitized payload and response body.
+- `swazz_exchanges_query`: Filter stored exchanges by status, method, endpoint, or anomalies (previews only).
+- `swazz_exchange_get`: Detailed exchange inspection with redacted headers and capped/sanitized bodies.
+- `swazz_runs_diff`: Compare two runs (`base_run_id` vs `target_run_id`) for new, fixed, and unchanged finding groups.
 
 ### Built-in Quickstart (`instructions`, `prompts`, `resources`)
 
@@ -48,17 +59,6 @@ In MCP mode, pre-scan LLM batching (`use_llm_prepass`), external AI gateway / sm
   - `verify_fixes` (required `base_run_id`, optional `target_url`, `swagger_url`): re-scan and diff against a baseline run.
 - **Resource (`resources/list`, `resources/read`)**:
   - `swazz://guide/quickstart` (`text/markdown`): cheat sheet of start modes, `endpoints` schema, defaults, all 10 tools, CLI flags, and security limits.
-
-- `swazz_scan_start`: Start a scan from `target_url`, `swagger_url`, `config_path`, or inline `endpoints`. Rejects `allow_private_ips` in tool arguments and rejects `config_path` files containing `mcp_server.type == "stdio"`.
-- `swazz_scan_status`: Poll live or final run status, request counts, and progress.
-- `swazz_scan_stop`: Gracefully stop an active scan and persist partial results.
-- `swazz_runs_list`: List stored scan runs newest-first (no HTTP bodies).
-- `swazz_run_summary`: Aggregate severity counts, top rules, top endpoints, and status distribution (no HTTP bodies).
-- `swazz_findings_list`: Paginated findings with short `evidence_preview` (no full bodies).
-- `swazz_finding_get`: Detailed finding inspection with capped/sanitized payload and response body.
-- `swazz_exchanges_query`: Filter stored exchanges by status, method, endpoint, or anomalies (previews only).
-- `swazz_exchange_get`: Detailed exchange inspection with redacted headers and capped/sanitized bodies.
-- `swazz_runs_diff`: Compare two runs (`base_run_id` vs `target_run_id`) for new, fixed, and unchanged finding groups.
 
 ### Client Configuration Example (Claude Desktop / Cursor / Antigravity)
 

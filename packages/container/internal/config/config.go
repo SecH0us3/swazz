@@ -295,17 +295,20 @@ func BuildRunnerConfigWithOptions(ctx context.Context, cliCfg *CliConfig, opts B
 				if strings.HasSuffix(strings.ToLower(urlStr), ".proto") {
 					if strings.HasPrefix(urlStr, "http://") || strings.HasPrefix(urlStr, "https://") {
 						specRaw, fetchErr := fetchSpec(ctx, urlStr, headersCopy, cliCfg.Security.AllowPrivateIPs, opts)
-						if fetchErr == nil {
-							if parsedProtoBytes, errBytes := proto.ParseProtoBytes(urlStr, specRaw, cliCfg.BaseURL); errBytes == nil {
-								resChan <- specResult{
-									urlStr:    urlStr,
-									endpoints: parsedProtoBytes.Endpoints,
-									basePath:  parsedProtoBytes.BasePath,
-								}
-								return
-							}
+						if fetchErr != nil {
+							resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, fetchErr)}
+							return
 						}
-						resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, fetchErr)}
+						parsedProtoBytes, errBytes := proto.ParseProtoBytes(urlStr, specRaw, cliCfg.BaseURL)
+						if errBytes != nil {
+							resChan <- specResult{err: fmt.Errorf("failed to parse proto file (%s): %w", urlStr, errBytes)}
+							return
+						}
+						resChan <- specResult{
+							urlStr:    urlStr,
+							endpoints: parsedProtoBytes.Endpoints,
+							basePath:  parsedProtoBytes.BasePath,
+						}
 						return
 					}
 					if opts.StrictLocalFiles {

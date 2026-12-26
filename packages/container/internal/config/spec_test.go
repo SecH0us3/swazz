@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"swazz-engine/internal/swagger"
 )
 
 func TestFetchSpec_LocalFile(t *testing.T) {
@@ -117,4 +119,24 @@ message PingResp { string msg = 1; }
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exceeds maximum size")
+}
+
+func TestBuildRunnerConfigWithOptions_InvalidHTTPProtoReturnsParseError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("not a valid proto file {{{"))
+	}))
+	defer ts.Close()
+
+	_, err := BuildRunnerConfigWithOptions(context.Background(), &CliConfig{
+		SwaggerURLs: []string{ts.URL + "/broken.proto"},
+		BaseURL:     "grpc://localhost:50051",
+		Security:    swagger.SecurityConfig{AllowPrivateIPs: true},
+	}, BuildOptions{
+		StrictLocalFiles:  true,
+		MaxLocalFileBytes: MaxLocalSpecBytes,
+	})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "%!w(<nil>)")
+	assert.Contains(t, err.Error(), "failed to parse proto file")
 }

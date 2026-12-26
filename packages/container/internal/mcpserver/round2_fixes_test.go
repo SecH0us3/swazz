@@ -207,16 +207,140 @@ func TestManager_ReLoginUpdatesScrubberBeforeSQLiteWrite(t *testing.T) {
 func TestScrubBeforeTruncate_And_InvalidURLFailClosed(t *testing.T) {
 	sc := NewSecretScrubber()
 	sc.AddFromCliConfig(&config.CliConfig{
-		BaseURL: "https://alice:my-unparseable-secret@bad host/api",
+		BaseURL: "https://alice:my-parseable-secret@api.example.com/v1",
 	}, nil)
 
 	assert.Equal(t, "[redacted-invalid-url]", SanitizeURL("https://alice:my-unparseable-secret@bad host/api"))
-	assert.Equal(t, "[REDACTED]", sc.Scrub("my-unparseable-secret"))
+	assert.Equal(t, "[REDACTED]", sc.Scrub("my-parseable-secret"))
+	// Fail-closed: unparseable URL does not guess secrets via string heuristics.
+	assert.Equal(t, "my-unparseable-secret", sc.Scrub("my-unparseable-secret"))
 
-	longErr := strings.Repeat("x", 290) + "my-unparseable-secret"
+	longErr := strings.Repeat("x", 290) + "my-parseable-secret"
 	scrubbedThenTruncated := EvidencePreview(sc.Scrub(longErr), 300)
-	assert.NotContains(t, scrubbedThenTruncated, "my-unparseable")
+	assert.NotContains(t, scrubbedThenTruncated, "my-parseable")
 	assert.LessOrEqual(t, len([]rune(scrubbedThenTruncated)), 300)
+}
+
+func TestManager_RejectsMalformedURLsFailClosed(t *testing.T) {
+	malformedURLs := []string{
+		"http://svc:CANARY/pw@api.example.test",
+		"http://u:a@SECRET%zz@host/",
+		"http://host/%zz?token=SECRET",
+		"http://host:x/?token=SECRET",
+	}
+
+	store, err := OpenStore(":memory:")
+	require.NoError(t, err)
+	defer store.Close()
+
+	mgr := NewManager(store, ManagerConfig{AllowPrivateIPs: true})
+	tools := NewToolRegistry(mgr, store)
+
+	assertNoLeak := func(t *testing.T, res ToolCallResult, badURL string) {
+		t.Helper()
+		assert.True(t, res.IsError)
+		require.NotEmpty(t, res.Content)
+		txt := res.Content[0].Text
+		assert.Contains(t, txt, "invalid URL in ")
+		assert.NotContains(t, txt, "CANARY")
+		assert.NotContains(t, txt, "SECRET")
+		assert.NotContains(t, txt, badURL)
+	}
+
+	for _, bad := range malformedURLs {
+		// 1. target_url
+		args1, _ := json.Marshal(map[string]any{
+			"target_url": bad,
+			"endpoints":  []map[string]any{{"method": "GET", "path": "/ok"}},
+		})
+		assertNoLeak(t, tools.Call(context.Background(), "swazz_scan_start", args1), bad)
+
+		// 2. swagger_url
+		args2, _ := json.Marshal(map[string]any{
+			"swagger_url": bad,
+		})
+		assertNoLeak(t, tools.Call(context.Background(), "swazz_scan_start", args2), bad)
+
+		// 3. config_path (base_url, swagger_urls, auth_sequence.url)
+		for _, cfgMap := range []map[string]any{
+			{
+				"base_url":             bad,
+				"endpoint_definitions": []map[string]any{{"method": "GET", "path": "/ok"}},
+			},
+			{
+				"swagger_urls": []string{bad},
+			},
+			{
+				"base_url":             "http://127.0.0.1:8080",
+				"endpoint_definitions": []map[string]any{{"method": "GET", "path": "/ok"}},
+				"auth_sequence":        []map[string]any{{"method": "POST", "url": bad}},
+			},
+		} {
+			cfgPath := filepath.Join(t.TempDir(), "bad.json")
+			b, mErr := json.Marshal(cfgMap)
+			require.NoError(t, mErr)
+			require.NoError(t, os.WriteFile(cfgPath, b, 0600))
+			args3, _ := json.Marshal(map[string]any{"config_path": cfgPath})
+			assertNoLeak(t, tools.Call(context.Background(), "swazz_scan_start", args3), bad)
+		}
+	}
+
+	runs, total, err := store.ListRuns(context.Background(), "", 50, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 0, total)
+	assert.Empty(t, runs)
+}
+
+func TestGuidanceEndpointsExample_StartsScan(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	store, err := OpenStore(":memory:")
+	require.NoError(t, err)
+	defer store.Close()
+
+	mgr := NewManager(store, ManagerConfig{AllowPrivateIPs: true})
+	tools := NewToolRegistry(mgr, store)
+
+	args, _ := json.Marshal(map[string]any{
+		"target_url": srv.URL,
+		"iterations": 1,
+		"profiles":   []string{"RANDOM"},
+		"endpoints": []map[string]any{
+			{
+				"method":       "GET",
+				"path":         "/users/{id}",
+				"queryParams":  map[string]any{"filter": map[string]any{"type": "string"}},
+				"headerParams": map[string]any{"X-Trace": map[string]any{"type": "string"}},
+				"pathParams":   map[string]any{"id": map[string]any{"type": "string"}},
+			},
+		},
+	})
+	res := tools.Call(context.Background(), "swazz_scan_start", args)
+	require.False(t, res.IsError, "unexpected error: %v", res.Content)
+
+	var started ScanStartResult
+	require.NoError(t, json.Unmarshal([]byte(res.Content[0].Text), &started))
+	assert.Equal(t, 1, started.Endpoints)
+
+	require.Eventually(t, func() bool {
+		st, stErr := mgr.GetStatus(context.Background(), started.RunID)
+		return stErr == nil && st.Status != "running"
+	}, 10*time.Second, 25*time.Millisecond)
+}
+
+func TestSecretScrubber_SensitiveVsGenericMinLen(t *testing.T) {
+	sc := NewSecretScrubber()
+	sc.AddFromCliConfig(&config.CliConfig{
+		Variables: map[string]any{
+			"api_key": "abc",
+			"p":       "127",
+		},
+	}, nil)
+
+	assert.Equal(t, `{"key":"[REDACTED]","ip":"127.0.0.1"}`, sc.Scrub(`{"key":"abc","ip":"127.0.0.1"}`))
 }
 
 func TestSecretScrubber_MinLenVariablesAndNonAuthCookies(t *testing.T) {
