@@ -134,7 +134,7 @@ The dashboard's paths (`/projects/<id>/<tab>`, `/settings/<section>`) are client
 Runner agents do not need to be reachable from the dashboard: they connect out to the coordinator over WebSocket.
 
 ### Build from Source
-Requires Go 1.26.10+ (see `packages/container/go.mod`); the dashboard and edge coordinator need Node.js 22.12+ ([CONTRIBUTING.md](CONTRIBUTING.md)).
+Requires Go 1.27.5+ (see `packages/container/go.mod`); the dashboard and edge coordinator need Node.js 22.12+ ([CONTRIBUTING.md](CONTRIBUTING.md)).
 ```bash
 # Clone the repository
 git clone https://github.com/SecH0us3/swazz.git

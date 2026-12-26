@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/pprof"
+	"net/http/pprof" // #nosec G108 -- served only on a dedicated loopback mux behind --pprof-addr
 	"os"
 	"strings"
 	"swazz-engine/internal/agent"
