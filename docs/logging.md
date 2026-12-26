@@ -44,7 +44,7 @@ Both the Go backend and Edge Worker emit logs as structured JSON lines when conf
 
 ## 2. Edge Worker Structured Logs Helper
 
-For the Cloudflare Workers environment, Swazz uses a dedicated helper package located at [logger.ts](file:///Users/alex/src/swazz/packages/common/logging/logger.ts).
+For the Cloudflare Workers environment, Swazz uses a dedicated helper package located at `packages/common/logging/logger.ts`.
 
 ### Helper API
 The helper exports three main log-level functions:
@@ -86,7 +86,7 @@ SWAZZ_LOG_FORMAT=json
 To forward structured logs from Cloudflare Workers to external log aggregation, SIEM, or analysis platforms (such as Elasticsearch, Datadog, Loki, or Cloudflare Logs UI), Logpush must be enabled.
 
 ### Worker Configuration (`wrangler.toml`)
-Enable Logpush and telemetry settings in [wrangler.toml](file:///Users/alex/src/swazz/packages/edge/wrangler.toml):
+Enable Logpush and telemetry settings in `packages/edge/wrangler.toml`:
 ```toml
 # Enable Logpush forwarding
 logpush = true

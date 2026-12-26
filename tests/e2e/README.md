@@ -11,7 +11,7 @@ Before running the E2E tests, make sure:
 
 ## Running Tests
 
-All commands must be executed from the **project root directory** (`/Users/alex/src/swazz`).
+All commands must be executed from the **project root directory**.
 
 ### 1. Manual Execution (Step-by-Step)
 
