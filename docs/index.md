@@ -16,6 +16,9 @@ hero:
       text: Open Dashboard
       link: https://swazz.secmy.app
     - theme: alt
+      text: AI / MCP Server 🤖
+      link: /mcp
+    - theme: alt
       text: Actionable Recipes 🍳
       link: /recipes
     - theme: alt
@@ -38,5 +41,8 @@ features:
   - icon: 🛡️
     title: WAF Analysis & Virtual Patching
     details: Domain-level firewall detection via waf.secmy.app, sensitive file probing, and multi-vendor virtual patch rule synthesis.
+  - icon: 🤖
+    title: Free Local MCP Server
+    details: Run swazz-engine mcp locally over stdio with SQLite history and one-command setup for Claude Code, Claude Desktop, Cursor, Antigravity, Codex CLI, Windsurf, and VS Code.
 ---
 

@@ -15,6 +15,33 @@ flowchart LR
     Server -->|"SSRF-guarded HTTP/WS/gRPC"| Target["Target API"]
 ```
 
+### Quickstart {#quickstart}
+
+1. **Install Swazz CLI** via Homebrew (macOS / Linux) or download a prebuilt binary from [GitHub Releases](https://github.com/SecH0us3/swazz/releases):
+   ```bash
+   brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+   brew install swazz
+   ```
+2. **Connect your AI clients in one command** (omit `--allow-private-ips` when scanning external/public APIs):
+   ```bash
+   # Auto-detect installed clients (user scope)
+   swazz-engine mcp install
+   # Include localhost / LAN target access (CLI-only flag)
+   swazz-engine mcp install --allow-private-ips
+   # Optional: target one client, project scope, or preview without writing
+   swazz-engine mcp install --client cursor --scope project --dry-run
+   ```
+3. **Ask your assistant** to run a scan, inspect high-severity findings, or verify fixes:
+   - `"Scan my API using ./openapi.yaml and summarize critical findings."`
+   - `"Test POST /api/orders and GET /api/users on http://localhost:8080."`
+   - `"Re-run the scan and diff it against the previous run to verify my fixes."`
+4. **Check status or uninstall** whenever needed:
+   ```bash
+   swazz-engine mcp status
+   swazz-engine mcp status --json
+   swazz-engine mcp uninstall --client claude-code
+   ```
+
 ### CLI Flags
 
 ```bash

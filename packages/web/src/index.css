@@ -1,3 +1,9 @@
+/* Copyright (c) 2026 Swazz Authors
+ * This file is part of Swazz
+ * Swazz is licensed under the Business Source License 1.1 (BSL 1.1)
+ * See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
+ */
+
 /* ═══════════════════════════════════════════════════════════
    swazz — Design System v2
    Modern, dark, premium API fuzzer UI
@@ -9612,6 +9618,92 @@ kbd {
     font-size: 12px;
     overflow-x: auto;
     margin-bottom: 16px;
+}
+
+.mcp-local-card {
+    background: var(--accent-subtle);
+    border: 1px solid var(--border-focus);
+    border-radius: var(--radius-md);
+    padding: 18px 20px;
+    margin-bottom: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.mcp-local-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.mcp-local-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-primary);
+}
+
+.mcp-local-badge {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--accent-light);
+    background: var(--bg-app);
+    border: 1px solid var(--border-focus);
+    border-radius: 999px;
+    padding: 3px 10px;
+}
+
+.mcp-local-cmd-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.mcp-local-cmd-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.mcp-local-cmd-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.mcp-local-code {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--bg-app);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    overflow-x: auto;
+}
+
+.mcp-local-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding-top: 4px;
+}
+
+.mcp-local-hint {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.mcp-cloud-section {
+    border-top: 1px solid var(--border-default);
+    padding-top: 20px;
 }
 
 /* ─── History Page, Filters, Tabs & Table ────────────────── */

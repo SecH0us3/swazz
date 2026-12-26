@@ -4,11 +4,12 @@ title: Installation
 
 # Installation Guide 🛠
 
-There are three ways to use Swazz — pick the one that matches what you need:
+Pick the way that matches what you need:
 
 | You want to… | Do this | Needs |
 | :--- | :--- | :--- |
 | Try it in the browser | Sign up at [swazz.secmy.app](https://swazz.secmy.app) and connect a runner from **Project Settings → Active Runners** | Docker, for your own runner |
+| Scan from an AI assistant | Install the CLI, then run `swazz-engine mcp install` ([Local MCP Server](./mcp.md#local-engine-mcp)) | Homebrew or release binary (no API key) |
 | Install the CLI via Homebrew | `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz` ([Homebrew](#homebrew-macos--linux)) | Homebrew (macOS / Linux) |
 | Scan from a terminal or CI | Download a binary from [Releases](https://github.com/SecH0us3/swazz/releases) or use the `ghcr.io/sech0us3/swazz-cli` image ([CLI Mode](#cli-mode-backend-only)) | nothing else |
 | Self-host the whole stack | Follow this page, then [Deployment](./deployment.md) for production | Go, Node.js |
@@ -18,7 +19,7 @@ The dashboard never sends fuzz traffic itself: every scan runs on a **runner age
 ## Prerequisites
 
 To build from source you need:
-- **Go** 1.26 or later (see `packages/container/go.mod`)
+- **Go** 1.27.5 or later (see `packages/container/go.mod`)
 - **Node.js** 22.12 or later (Vite 8 and Wrangler 4 need it; CI uses Node 25) with **npm**
 
 ## Getting Started (Without Docker)

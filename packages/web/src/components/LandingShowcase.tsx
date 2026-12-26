@@ -79,8 +79,51 @@ export interface FeatureDetail {
     details: string;
     goal: string;
     benefit: string;
-    image: string;
+    image?: string;
+    docsUrl?: string;
+    docsLabel?: string;
+    codePreview?: {
+        label: string;
+        code: string;
+    };
 }
+
+const MCP_CLIENTS = [
+    'Claude Code',
+    'Claude Desktop',
+    'Cursor',
+    'Antigravity',
+    'Codex CLI',
+    'Windsurf',
+    'VS Code',
+] as const;
+
+const MCP_INSTALL_STEP1_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+brew install swazz`;
+
+const MCP_INSTALL_STEP2_CMD = `swazz-engine mcp install
+# For localhost / LAN targets:
+swazz-engine mcp install --allow-private-ips`;
+
+const MCP_DEPLOY_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+brew install swazz
+swazz-engine mcp install --allow-private-ips
+swazz-engine mcp status`;
+
+const MCP_EXAMPLE_PROMPTS = [
+    {
+        id: 'mcp-prompt-1',
+        text: 'Scan my API using ./openapi.yaml and summarize critical findings.',
+    },
+    {
+        id: 'mcp-prompt-2',
+        text: 'Test POST /api/orders and GET /api/users on http://localhost:8080.',
+    },
+    {
+        id: 'mcp-prompt-3',
+        text: 'Re-run the scan and diff it against the previous run to verify my fixes.',
+    },
+] as const;
 
 export interface AttackScenario {
     id: string;
@@ -307,8 +350,20 @@ export const FEATURE_DETAILS = {
         goal: "Eliminate manual HAR file exports and automatically record real-time user session flows for immediate fuzzing.",
         benefit: "Start fuzzing single endpoints or multi-step browser interactions with zero configuration.",
         image: "/screenshots/browser_extension.png"
+    },
+    mcp: {
+        title: "Free Local MCP Server",
+        details: "Run swazz-engine mcp locally over stdio with 10 compact, progressive-disclosure tools backed by SQLite (~/.swazz/mcp-runs.db). Register it across Claude Code, Claude Desktop, Cursor, Antigravity, Codex CLI, Windsurf, and VS Code with one swazz-engine mcp install command — 100% free in Community Edition with no account or API key required.",
+        goal: "Let AI coding assistants launch API fuzzing scans, triage grouped findings without bloating context windows, and diff re-scans to verify fixes.",
+        benefit: "Offline-capable by default, automatic secret scrubbing before persistence or output, and CLI-only --allow-private-ips SSRF guardrails.",
+        docsUrl: DOCS.mcp,
+        docsLabel: "Read Full MCP Guide →",
+        codePreview: {
+            label: "One-Command Setup & 10 MCP Tools",
+            code: `# Connect detected AI clients (add --allow-private-ips for localhost/LAN)\nswazz-engine mcp install --allow-private-ips\nswazz-engine mcp status\n\n# 10 progressive-disclosure tools:\n# swazz_scan_start     swazz_scan_status\n# swazz_scan_stop      swazz_runs_list\n# swazz_run_summary    swazz_findings_list\n# swazz_finding_get    swazz_exchanges_query\n# swazz_exchange_get   swazz_runs_diff`
+        }
     }
-};
+} satisfies Record<string, FeatureDetail>;
 
 interface LandingShowcaseProps {
     onActionClick?: () => void;
@@ -319,7 +374,7 @@ interface LandingShowcaseProps {
 export function LandingShowcase({ onActionClick, actionText, showPricing = true }: LandingShowcaseProps) {
     const [selectedFeature, setSelectedFeature] = useState<FeatureDetail | null>(null);
     const [fullscreenImageUrl, setFullscreenImageUrl] = useState<string | null>(null);
-    const [activeDeploymentTab, setActiveDeploymentTab] = useState<'cli'|'docker'|'local'|'worker'>('cli');
+    const [activeDeploymentTab, setActiveDeploymentTab] = useState<'cli' | 'mcp' | 'docker' | 'local' | 'worker'>('cli');
     const [activeScenarioId, setActiveScenarioId] = useState<string>('bola');
     const [isSimulating, setIsSimulating] = useState<boolean>(false);
     const [simulationStage, setSimulationStage] = useState<1 | 2 | 3>(3);
@@ -1018,6 +1073,147 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                         <h3>SARIF &amp; Jira Exports</h3>
                         <p>Generate standard SARIF logs to surface security findings in GitHub PR reviews and Jira.</p>
                     </div>
+                    <div
+                        className="bento-card"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedFeature(FEATURE_DETAILS.mcp)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedFeature(FEATURE_DETAILS.mcp);
+                            }
+                        }}
+                    >
+                        <div className="bento-icon-wrapper">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect>
+                                <rect x="9" y="9" width="6" height="6"></rect>
+                                <line x1="9" y1="1" x2="9" y2="4"></line>
+                                <line x1="15" y1="1" x2="15" y2="4"></line>
+                                <line x1="9" y1="20" x2="9" y2="23"></line>
+                                <line x1="15" y1="20" x2="15" y2="23"></line>
+                                <line x1="20" y1="9" x2="23" y2="9"></line>
+                                <line x1="20" y1="14" x2="23" y2="14"></line>
+                                <line x1="1" y1="9" x2="4" y2="9"></line>
+                                <line x1="1" y1="14" x2="4" y2="14"></line>
+                            </svg>
+                        </div>
+                        <h3>Native MCP Server (AI Assistants)</h3>
+                        <p>Connect Claude, Cursor, Antigravity, Codex, Windsurf, or VS Code to the free local stdio fuzzer with SQLite history.</p>
+                        <div className="bento-preview-tag">Free in Community Edition →</div>
+                    </div>
+                </div>
+            </section>
+
+            {/* LOCAL MCP SERVER SHOWCASE */}
+            <section id="mcp" className="mcp-showcase-section">
+                <div className="landing-section-header">
+                    <div className="section-eyebrow">AI-Native API Security · Model Context Protocol (MCP)</div>
+                    <h2>Scan APIs Directly From Your AI Assistant</h2>
+                    <p>
+                        <code>swazz-engine mcp</code> is <strong>100% free (Community Edition)</strong> with no account or API key required. It stores scan history in local SQLite (<code>~/.swazz/mcp-runs.db</code>) and returns compact summaries to your AI assistant via progressive disclosure.
+                    </p>
+                </div>
+
+                <div className="mcp-steps-grid">
+                    <article className="mcp-step-card">
+                        <div className="mcp-step-header">
+                            <span className="mcp-step-badge">Step 1</span>
+                            <h3>Install Swazz CLI</h3>
+                        </div>
+                        <p className="mcp-step-desc">
+                            Install via Homebrew on macOS or Linux, or download a prebuilt binary from{' '}
+                            <a href={`${REPO_URL}/releases`} target="_blank" rel="noopener noreferrer" className="mcp-inline-link">
+                                GitHub Releases
+                            </a>.
+                        </p>
+                        <div className="mcp-step-code-block">
+                            <div className="code-header">
+                                <span>Homebrew</span>
+                                <button
+                                    type="button"
+                                    className="deploy-copy-btn"
+                                    onClick={() => handleCopy(MCP_INSTALL_STEP1_CMD, 'mcp-step-1')}
+                                >
+                                    {copiedStates['mcp-step-1'] ? 'Copied!' : 'Copy command'}
+                                </button>
+                            </div>
+                            <pre className="code-terminal mcp-step-code"><HighlightedCode code={MCP_INSTALL_STEP1_CMD} language="bash" /></pre>
+                        </div>
+                    </article>
+
+                    <article className="mcp-step-card">
+                        <div className="mcp-step-header">
+                            <span className="mcp-step-badge">Step 2</span>
+                            <h3>Connect Your AI Clients in One Command</h3>
+                        </div>
+                        <p className="mcp-step-desc">
+                            Auto-detect installed clients and register <code>swazz-engine mcp</code>. Add <code>--allow-private-ips</code> for localhost or LAN targets.
+                        </p>
+                        <div className="mcp-step-code-block">
+                            <div className="code-header">
+                                <span>Auto-Register</span>
+                                <button
+                                    type="button"
+                                    className="deploy-copy-btn"
+                                    onClick={() => handleCopy(MCP_INSTALL_STEP2_CMD, 'mcp-step-2')}
+                                >
+                                    {copiedStates['mcp-step-2'] ? 'Copied!' : 'Copy command'}
+                                </button>
+                            </div>
+                            <pre className="code-terminal mcp-step-code"><HighlightedCode code={MCP_INSTALL_STEP2_CMD} language="bash" /></pre>
+                        </div>
+                        <p className="mcp-step-note">
+                            Preview changes with <code>--dry-run</code>, inspect with <code>swazz-engine mcp status</code>, or remove with <code>swazz-engine mcp uninstall</code>.
+                        </p>
+                    </article>
+
+                    <article className="mcp-step-card">
+                        <div className="mcp-step-header">
+                            <span className="mcp-step-badge">Step 3</span>
+                            <h3>Ask Your Assistant</h3>
+                        </div>
+                        <p className="mcp-step-desc">
+                            Start a scan, inspect high-severity findings, or diff against a previous run in plain English.
+                        </p>
+                        <div className="mcp-prompt-list">
+                            {MCP_EXAMPLE_PROMPTS.map((prompt) => (
+                                <div key={prompt.id} className="mcp-prompt-item">
+                                    <p className="mcp-prompt-text">&ldquo;{prompt.text}&rdquo;</p>
+                                    <button
+                                        type="button"
+                                        className="deploy-copy-btn mcp-prompt-copy-btn"
+                                        onClick={() => handleCopy(prompt.text, prompt.id)}
+                                    >
+                                        {copiedStates[prompt.id] ? 'Copied!' : 'Copy prompt'}
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    </article>
+                </div>
+
+                <div className="mcp-clients-bar">
+                    <span className="mcp-clients-label">Works out of the box with 7 MCP clients</span>
+                    <div className="mcp-client-badges" role="list" aria-label="Supported MCP clients">
+                        {MCP_CLIENTS.map((client) => (
+                            <span key={client} className="mcp-client-badge" role="listitem">
+                                {client}
+                            </span>
+                        ))}
+                    </div>
+                </div>
+
+                <div className="mcp-showcase-cta">
+                    <a
+                        href={DOCS.mcp}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-landing-secondary mcp-docs-cta"
+                    >
+                        Read Full MCP Guide →
+                    </a>
                 </div>
             </section>
 
@@ -1039,6 +1235,15 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                             onClick={() => setActiveDeploymentTab('cli')}
                         >
                             CLI Quickstart
+                        </button>
+                        <button 
+                            type="button" 
+                            role="tab"
+                            aria-selected={activeDeploymentTab === 'mcp'}
+                            className={`deploy-tab-btn ${activeDeploymentTab === 'mcp' ? 'active' : ''}`}
+                            onClick={() => setActiveDeploymentTab('mcp')}
+                        >
+                            MCP (AI Assistants)
                         </button>
                         <button 
                             type="button" 
@@ -1084,6 +1289,21 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                                 <pre className="code-terminal"><HighlightedCode code={`# Install Swazz native CLI engine and start instant scan against any OpenAPI URL
 curl -sSfL https://raw.githubusercontent.com/SecH0us3/swazz/main/install.sh | sh
 swazz scan --spec https://petstore.swagger.io/v2/swagger.json`} language="bash" /></pre>
+                            </div>
+                        )}
+                        {activeDeploymentTab === 'mcp' && (
+                            <div className="deployment-code-wrapper">
+                                <div className="code-header">
+                                    <span>Connect AI Assistants via Local MCP (Free, No API Key)</span>
+                                    <button 
+                                        type="button"
+                                        className="deploy-copy-btn" 
+                                        onClick={() => handleCopy(MCP_DEPLOY_CMD, 'mcp-deploy')}
+                                    >
+                                        {copiedStates['mcp-deploy'] ? 'Copied!' : 'Copy'}
+                                    </button>
+                                </div>
+                                <pre className="code-terminal"><HighlightedCode code={`# Install Swazz CLI, register local MCP server for localhost/LAN, and verify\n${MCP_DEPLOY_CMD}`} language="bash" /></pre>
                             </div>
                         )}
                         {activeDeploymentTab === 'docker' && (
@@ -1182,6 +1402,10 @@ cd swazz
                                 </li>
                                 <li>
                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                    Free Local MCP Server (swazz-engine mcp) &amp; SQLite History
+                                </li>
+                                <li>
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
                                     Standard SARIF Export (GitHub / GitLab)
                                 </li>
                                 <li>
@@ -1238,6 +1462,7 @@ cd swazz
                 </div>
                 <div className="footer-links">
                     <a href={DOCS.home} target="_blank" rel="noopener noreferrer">Documentation</a>
+                    <a href={DOCS.mcp} target="_blank" rel="noopener noreferrer">MCP Guide</a>
                     <a href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
                     <a href={BLOG_URL} target="_blank" rel="noopener noreferrer">Blog</a>
                 </div>
@@ -1249,7 +1474,10 @@ cd swazz
             {/* Feature Detail Modal */}
             {selectedFeature && (
                 <div className="feature-modal-backdrop" onClick={() => setSelectedFeature(null)}>
-                    <div className="feature-modal-split" onClick={(e) => e.stopPropagation()}>
+                    <div
+                        className={`feature-modal-split${!selectedFeature.image && !selectedFeature.codePreview ? ' feature-modal-single' : ''}`}
+                        onClick={(e) => e.stopPropagation()}
+                    >
                         <div className="feature-modal-left">
                             <button type="button" className="auth-modal-close" onClick={() => setSelectedFeature(null)} aria-label="Close modal">
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1270,17 +1498,39 @@ cd swazz
                                 <h4>Why you need it</h4>
                                 <p>{selectedFeature.benefit}</p>
                             </div>
+                            {selectedFeature.docsUrl && (
+                                <div className="feature-modal-actions">
+                                    <a
+                                        href={selectedFeature.docsUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="feature-modal-docs-link"
+                                    >
+                                        {selectedFeature.docsLabel || 'Read Documentation →'}
+                                    </a>
+                                </div>
+                            )}
                         </div>
-                        <div className="feature-modal-right">
-                            {selectedFeature.image && (
+                        {selectedFeature.image ? (
+                            <div className="feature-modal-right">
                                 <img 
                                     src={selectedFeature.image} 
                                     alt={selectedFeature.title} 
                                     className="feature-modal-screenshot clickable" 
                                     onClick={() => setFullscreenImageUrl(selectedFeature.image || null)}
                                 />
-                            )}
-                        </div>
+                            </div>
+                        ) : selectedFeature.codePreview ? (
+                            <div className="feature-modal-right feature-modal-right-code">
+                                <div className="feature-modal-code-card">
+                                    <div className="code-header">
+                                        <span>{selectedFeature.codePreview.label}</span>
+                                        <span className="feature-modal-code-badge">stdio · SQLite</span>
+                                    </div>
+                                    <pre className="code-terminal"><HighlightedCode code={selectedFeature.codePreview.code} language="bash" /></pre>
+                                </div>
+                            </div>
+                        ) : null}
                     </div>
                 </div>
             )}

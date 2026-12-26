@@ -3,23 +3,38 @@
 // Swazz is licensed under the Business Source License 1.1 (BSL 1.1)
 // See the LICENSE file in the project root or visit https://github.com/SecH0us3/swazz for more details
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store/appStore.js';
+import { DOCS } from '../../utils/docsLinks.js';
 
 const PROXY_URL = (import.meta.env.VITE_PROXY_URL || '').replace(/\/$/, '');
+const LOCAL_MCP_INSTALL_CMD = 'swazz-engine mcp install';
+const LOCAL_MCP_INSTALL_PRIVATE_CMD = 'swazz-engine mcp install --allow-private-ips';
 
 export function McpTab() {
     const userProfile = useAppStore(state => state.userProfile);
     const apiBaseUrl = PROXY_URL || window.location.origin;
-    const [copiedApiKey, setCopiedApiKey] = useState(false);
+    const [copiedStates, setCopiedStates] = useState<Record<string, boolean>>({});
+    const copyTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+    useEffect(() => {
+        return () => {
+            Object.values(copyTimersRef.current).forEach(clearTimeout);
+        };
+    }, []);
 
     const apiKey = userProfile?.apiKey || '';
     const displayKeyForSetup = !apiKey || apiKey.includes('•') ? '<YOUR_API_KEY>' : apiKey;
 
-    const copyToClipboard = (text: string, setCopied: (v: boolean) => void) => {
+    const copyToClipboard = (text: string, id: string) => {
         navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        setCopiedStates(prev => ({ ...prev, [id]: true }));
+        if (copyTimersRef.current[id]) {
+            clearTimeout(copyTimersRef.current[id]);
+        }
+        copyTimersRef.current[id] = setTimeout(() => {
+            setCopiedStates(prev => ({ ...prev, [id]: false }));
+        }, 2000);
     };
 
     return (
@@ -31,30 +46,87 @@ export function McpTab() {
                 Connect your local AI assistant (like Claude Desktop, Cursor, or Google Antigravity CLI) directly to your Swazz instance.
             </p>
 
-            <div className="settings-form-group">
-                <label className="settings-form-label">Your API Key (Password / Token)</label>
-                <div className="settings-input-row mcp-key-row">
-                    <input 
-                        type="text" 
-                        className="input settings-input-monospace" 
-                        value={apiKey || 'swazz_live_••••••••••••••••••••••••'} 
-                        readOnly 
-                        data-1p-ignore
-                    />
-                    <button 
-                        className="btn btn-secondary btn-sm settings-btn-min-w"
-                        onClick={() => copyToClipboard(apiKey, setCopiedApiKey)}
-                        disabled={!apiKey || apiKey.includes('•')}
-                    >
-                        {copiedApiKey ? '✓ Copied' : 'Copy'}
-                    </button>
+            <section className="mcp-local-card" aria-labelledby="mcp-local-heading">
+                <div className="mcp-local-header">
+                    <h3 id="mcp-local-heading" className="settings-card-subtitle mcp-local-title">
+                        Local Engine MCP (Free, Offline-Capable — No API Key Needed)
+                    </h3>
+                    <span className="mcp-local-badge">Community Edition</span>
                 </div>
-                {!userProfile?.isGuest && (!apiKey || apiKey.includes('•')) && (
-                    <p className="api-key-new-warning mcp-warning-text">
-                        * Note: API keys are masked for security. If you do not have your plain-text key saved, please go to the <strong>Account Details</strong> tab and click <strong>Regenerate API Key</strong>.
-                    </p>
-                )}
-            </div>
+                <p className="settings-card-desc mcp-step-desc">
+                    Run <code>swazz-engine mcp</code> locally over stdio with SQLite history (<code>~/.swazz/mcp-runs.db</code>) and auto-register Claude Code, Claude Desktop, Cursor, Antigravity, Codex CLI, Windsurf, and VS Code in one command.
+                </p>
+
+                <div className="mcp-local-cmd-block">
+                    <div className="mcp-local-cmd-header">
+                        <span className="mcp-local-cmd-label">Public / Staging APIs</span>
+                        <button
+                            type="button"
+                            className="btn btn-secondary btn-sm settings-btn-min-w"
+                            aria-label="Copy local MCP install command"
+                            onClick={() => copyToClipboard(LOCAL_MCP_INSTALL_CMD, 'local-public')}
+                        >
+                            {copiedStates['local-public'] ? '✓ Copied' : 'Copy command'}
+                        </button>
+                    </div>
+                    <pre className="log-payload-preview mcp-local-code">{LOCAL_MCP_INSTALL_CMD}</pre>
+                </div>
+
+                <div className="mcp-local-cmd-block">
+                    <div className="mcp-local-cmd-header">
+                        <span className="mcp-local-cmd-label">Localhost / LAN APIs</span>
+                        <button
+                            type="button"
+                            className="btn btn-secondary btn-sm settings-btn-min-w"
+                            aria-label="Copy local MCP install command with private IPs"
+                            onClick={() => copyToClipboard(LOCAL_MCP_INSTALL_PRIVATE_CMD, 'local-private')}
+                        >
+                            {copiedStates['local-private'] ? '✓ Copied' : 'Copy command'}
+                        </button>
+                    </div>
+                    <pre className="log-payload-preview mcp-local-code">{LOCAL_MCP_INSTALL_PRIVATE_CMD}</pre>
+                </div>
+
+                <div className="mcp-local-footer">
+                    <span className="mcp-local-hint">
+                        Manage with <code>--dry-run</code>, <code>swazz-engine mcp status</code>, and <code>swazz-engine mcp uninstall</code>.
+                    </span>
+                    <a
+                        href={DOCS.mcp}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="docs-link"
+                    >
+                        Read Full MCP Guide →
+                    </a>
+                </div>
+            </section>
+
+            <div className="mcp-cloud-section">
+                <div className="settings-form-group">
+                    <label className="settings-form-label">Your API Key (Password / Token)</label>
+                    <div className="settings-input-row mcp-key-row">
+                        <input 
+                            type="text" 
+                            className="input settings-input-monospace" 
+                            value={apiKey || 'swazz_live_••••••••••••••••••••••••'} 
+                            readOnly 
+                            data-1p-ignore
+                        />
+                        <button 
+                            className="btn btn-secondary btn-sm settings-btn-min-w"
+                            onClick={() => copyToClipboard(apiKey, 'api-key')}
+                            disabled={!apiKey || apiKey.includes('•')}
+                        >
+                            {copiedStates['api-key'] ? '✓ Copied' : 'Copy'}
+                        </button>
+                    </div>
+                    {!userProfile?.isGuest && (!apiKey || apiKey.includes('•')) && (
+                        <p className="api-key-new-warning mcp-warning-text">
+                            * Note: API keys are masked for security. If you do not have your plain-text key saved, please go to the <strong>Account Details</strong> tab and click <strong>Regenerate API Key</strong>.
+                        </p>
+                    )}
+                </div>
 
             <div className="mcp-section-wrapper">
                 <h3 className="settings-card-subtitle mcp-subtitle">
@@ -125,6 +197,7 @@ fs.writeFileSync(filePath, JSON.stringify(config, null, 2));
 console.log("Successfully added Swazz Cloud MCP to Google Antigravity!");
 '`}
                 </pre>
+            </div>
             </div>
         </div>
     );
