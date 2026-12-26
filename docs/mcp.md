@@ -17,24 +17,31 @@ flowchart LR
 
 ### Quickstart {#quickstart}
 
-1. **Install Swazz CLI** via Homebrew (macOS / Linux) or download a prebuilt binary from [GitHub Releases](https://github.com/SecH0us3/swazz/releases):
+1. **Install Swazz CLI** via Homebrew (macOS / Linux), download a prebuilt binary from [GitHub Releases](https://github.com/SecH0us3/swazz/releases), or follow the [Installation Guide](./installation.md):
    ```bash
    brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
    brew install swazz
    ```
-2. **Connect your AI clients in one command** (omit `--allow-private-ips` when scanning external/public APIs):
+2. **Connect your AI clients in one command** (default keeps SSRF protection enabled for public/staging APIs):
    ```bash
    # Auto-detect installed clients (user scope)
    swazz-engine mcp install
-   # Include localhost / LAN target access (CLI-only flag)
+   ```
+   For localhost or private LAN targets only (`--allow-private-ips` disables SSRF protection for loopback and private network ranges; omit it for public APIs):
+   ```bash
    swazz-engine mcp install --allow-private-ips
-   # Optional: target one client, project scope, or preview without writing
+   ```
+   Optional targeting and dry-run preview:
+   ```bash
    swazz-engine mcp install --client cursor --scope project --dry-run
    ```
+   Restart your AI client (if already running) to pick up the new MCP server.
 3. **Ask your assistant** to run a scan, inspect high-severity findings, or verify fixes:
    - `"Scan my API using ./openapi.yaml and summarize critical findings."`
    - `"Test POST /api/orders and GET /api/users on http://localhost:8080."`
    - `"Re-run the scan and diff it against the previous run to verify my fixes."`
+
+   Relative paths like `./openapi.yaml` work when your AI client runs inside the project directory; for Claude Desktop, provide a full absolute path instead.
 4. **Check status or uninstall** whenever needed:
    ```bash
    swazz-engine mcp status

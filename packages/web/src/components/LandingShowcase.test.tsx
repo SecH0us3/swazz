@@ -403,9 +403,17 @@ describe('LandingShowcase Component', () => {
         expect(screen.getByText(/~\/\.swazz\/mcp-runs\.db/)).toBeDefined();
         expect(mcpSection?.textContent).toContain('swazz-engine mcp install');
         expect(mcpSection?.textContent).toContain('swazz-engine mcp install --allow-private-ips');
+        expect(mcpSection?.textContent).toContain('disables SSRF protection for localhost and private LAN ranges');
+        expect(mcpSection?.textContent).toContain('Restart your AI client (if already running) to pick up the new MCP server.');
+        expect(mcpSection?.textContent).toContain('in Claude Desktop, pass an absolute file path instead.');
         expect(screen.getByText(/--dry-run/)).toBeDefined();
         expect(screen.getByText(/swazz-engine mcp status/)).toBeDefined();
         expect(screen.getByText(/swazz-engine mcp uninstall/)).toBeDefined();
+
+        const installGuideLink = screen.getByRole('link', { name: 'Installation Guide' });
+        expect(installGuideLink).toHaveAttribute('href', DOCS.installation);
+        expect(installGuideLink).toHaveAttribute('target', '_blank');
+        expect(installGuideLink).toHaveAttribute('rel', 'noopener noreferrer');
 
         expect(screen.getByText(/Scan my API using \.\/openapi\.yaml and summarize critical findings\./i)).toBeDefined();
         expect(screen.getByText(/Test POST \/api\/orders and GET \/api\/users on http:\/\/localhost:8080\./i)).toBeDefined();
@@ -425,18 +433,35 @@ describe('LandingShowcase Component', () => {
         expect(footerMcpLink).toHaveAttribute('target', '_blank');
         expect(footerMcpLink).toHaveAttribute('rel', 'noopener noreferrer');
 
-        const copyCommandBtns = screen.getAllByRole('button', { name: 'Copy command' });
-        expect(copyCommandBtns.length).toBe(2);
-        fireEvent.click(copyCommandBtns[1]);
-        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-            expect.stringContaining('swazz-engine mcp install --allow-private-ips')
-        );
+        const defaultInstallCopyBtn = screen.getByRole('button', { name: 'Copy default MCP install command' });
+        fireEvent.click(defaultInstallCopyBtn);
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('swazz-engine mcp install');
+
+        const privateInstallCopyBtn = screen.getByRole('button', { name: 'Copy local-network MCP install command' });
+        fireEvent.click(privateInstallCopyBtn);
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('swazz-engine mcp install --allow-private-ips');
 
         const copyPromptBtns = screen.getAllByRole('button', { name: 'Copy prompt' });
         expect(copyPromptBtns.length).toBe(3);
         fireEvent.click(copyPromptBtns[0]);
-        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
             'Scan my API using ./openapi.yaml and summarize critical findings.'
+        );
+    });
+
+    it('renders working Homebrew and swazz-engine commands in default CLI Quickstart tab', () => {
+        render(<LandingShowcase />);
+
+        expect(screen.getByText(/Install Native Go Scanner & Run Instant Scan/i)).toBeDefined();
+        const solutionsSection = document.getElementById('solutions');
+        expect(solutionsSection?.textContent).toContain('brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz');
+        expect(solutionsSection?.textContent).toContain('swazz-engine start --config swazz.config.json');
+        expect(solutionsSection?.textContent).not.toContain('install.sh');
+        expect(solutionsSection?.textContent).not.toContain('swazz scan');
+
+        fireEvent.click(screen.getByText('Copy'));
+        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz\nswazz-engine start --config swazz.config.json'
         );
     });
 
@@ -453,13 +478,10 @@ describe('LandingShowcase Component', () => {
 
         fireEvent.click(screen.getByText('Copy'));
         expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-            expect.stringContaining('brew install swazz')
+            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz\nbrew install swazz\nswazz-engine mcp install\nswazz-engine mcp status'
         );
-        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-            expect.stringContaining('swazz-engine mcp install --allow-private-ips')
-        );
-        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-            expect.stringContaining('swazz-engine mcp status')
+        expect(navigator.clipboard.writeText).not.toHaveBeenCalledWith(
+            expect.stringContaining('--allow-private-ips')
         );
     });
 

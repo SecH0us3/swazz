@@ -85,11 +85,14 @@ export function McpTab() {
                         </button>
                     </div>
                     <pre className="log-payload-preview mcp-local-code">{LOCAL_MCP_INSTALL_PRIVATE_CMD}</pre>
+                    <p className="mcp-local-risk-note">
+                        <code>--allow-private-ips</code> disables SSRF protection for localhost and private LAN ranges — omit it when scanning public APIs.
+                    </p>
                 </div>
 
                 <div className="mcp-local-footer">
                     <span className="mcp-local-hint">
-                        Manage with <code>--dry-run</code>, <code>swazz-engine mcp status</code>, and <code>swazz-engine mcp uninstall</code>.
+                        Restart your AI client (if already running) to pick up the new MCP server. Manage with <code>--dry-run</code>, <code>swazz-engine mcp status</code>, and <code>swazz-engine mcp uninstall</code>.
                     </span>
                     <a
                         href={DOCS.mcp}

@@ -77,6 +77,8 @@ describe('McpTab Component', () => {
         expect(screen.getByText(/Local Engine MCP \(Free, Offline-Capable — No API Key Needed\)/i)).toBeTruthy();
         expect(screen.getByText('swazz-engine mcp install')).toBeTruthy();
         expect(screen.getByText('swazz-engine mcp install --allow-private-ips')).toBeTruthy();
+        expect(screen.getByText(/disables SSRF protection for localhost and private LAN ranges/i)).toBeTruthy();
+        expect(screen.getByText(/Restart your AI client \(if already running\) to pick up the new MCP server\./i)).toBeTruthy();
 
         const docsLink = screen.getByRole('link', { name: /Read Full MCP Guide/i });
         expect(docsLink).toHaveAttribute('href', DOCS.mcp);

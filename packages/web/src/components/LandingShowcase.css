@@ -1527,14 +1527,15 @@
     line-height: 1.3;
 }
 
-.mcp-step-desc {
+.mcp-showcase-section .mcp-showcase-step-desc {
     font-size: 0.875rem;
     line-height: 1.55;
     color: var(--text-secondary);
     margin: 0;
 }
 
-.mcp-step-desc code,
+.mcp-showcase-section .mcp-showcase-step-desc code,
+.mcp-step-risk-note code,
 .mcp-step-note code,
 .mcp-showcase-section .landing-section-header code {
     font-family: var(--font-mono);
@@ -1568,9 +1569,20 @@
 .mcp-step-code {
     font-size: 0.78125rem;
     line-height: 1.55;
-    white-space: pre-wrap;
-    word-break: break-word;
+    overflow-x: auto;
+    white-space: pre;
     padding: 1rem;
+}
+
+.mcp-step-risk-note {
+    font-size: 0.78125rem;
+    line-height: 1.5;
+    color: var(--color-warning);
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.25);
+    border-radius: 6px;
+    padding: 0.5rem 0.625rem;
+    margin: 0;
 }
 
 .mcp-step-note {
@@ -2307,8 +2319,18 @@
     .feature-modal-split {
         flex-direction: column;
         max-height: 90vh;
+        max-height: 90dvh;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    .feature-modal-left {
+        flex: none;
+        overflow-y: visible;
+        padding: 2rem 1.5rem;
     }
     .feature-modal-right {
+        flex: none;
+        padding: 1.5rem;
         border-left: none;
         border-top: 1px solid var(--border-subtle);
     }

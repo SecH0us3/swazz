@@ -98,16 +98,19 @@ const MCP_CLIENTS = [
     'VS Code',
 ] as const;
 
+const CLI_QUICKSTART_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz
+swazz-engine start --config swazz.config.json`;
+
 const MCP_INSTALL_STEP1_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
 brew install swazz`;
 
-const MCP_INSTALL_STEP2_CMD = `swazz-engine mcp install
-# For localhost / LAN targets:
-swazz-engine mcp install --allow-private-ips`;
+const MCP_INSTALL_STEP2_DEFAULT_CMD = 'swazz-engine mcp install';
+
+const MCP_INSTALL_STEP2_PRIVATE_CMD = 'swazz-engine mcp install --allow-private-ips';
 
 const MCP_DEPLOY_CMD = `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
 brew install swazz
-swazz-engine mcp install --allow-private-ips
+swazz-engine mcp install
 swazz-engine mcp status`;
 
 const MCP_EXAMPLE_PROMPTS = [
@@ -360,7 +363,7 @@ export const FEATURE_DETAILS = {
         docsLabel: "Read Full MCP Guide →",
         codePreview: {
             label: "One-Command Setup & 10 MCP Tools",
-            code: `# Connect detected AI clients (add --allow-private-ips for localhost/LAN)\nswazz-engine mcp install --allow-private-ips\nswazz-engine mcp status\n\n# 10 progressive-disclosure tools:\n# swazz_scan_start     swazz_scan_status\n# swazz_scan_stop      swazz_runs_list\n# swazz_run_summary    swazz_findings_list\n# swazz_finding_get    swazz_exchanges_query\n# swazz_exchange_get   swazz_runs_diff`
+            code: `# Connect detected AI clients (add --allow-private-ips only for localhost/LAN)\nswazz-engine mcp install\nswazz-engine mcp status\n\n# 10 progressive-disclosure tools:\n# swazz_scan_start     swazz_scan_status\n# swazz_scan_stop      swazz_runs_list\n# swazz_run_summary    swazz_findings_list\n# swazz_finding_get    swazz_exchanges_query\n# swazz_exchange_get   swazz_runs_diff`
         }
     }
 } satisfies Record<string, FeatureDetail>;
@@ -1122,10 +1125,14 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                             <span className="mcp-step-badge">Step 1</span>
                             <h3>Install Swazz CLI</h3>
                         </div>
-                        <p className="mcp-step-desc">
-                            Install via Homebrew on macOS or Linux, or download a prebuilt binary from{' '}
+                        <p className="mcp-showcase-step-desc">
+                            Install via Homebrew on macOS or Linux, download a prebuilt binary from{' '}
                             <a href={`${REPO_URL}/releases`} target="_blank" rel="noopener noreferrer" className="mcp-inline-link">
                                 GitHub Releases
+                            </a>
+                            , or see the{' '}
+                            <a href={DOCS.installation} target="_blank" rel="noopener noreferrer" className="mcp-inline-link">
+                                Installation Guide
                             </a>.
                         </p>
                         <div className="mcp-step-code-block">
@@ -1148,24 +1155,42 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                             <span className="mcp-step-badge">Step 2</span>
                             <h3>Connect Your AI Clients in One Command</h3>
                         </div>
-                        <p className="mcp-step-desc">
-                            Auto-detect installed clients and register <code>swazz-engine mcp</code>. Add <code>--allow-private-ips</code> for localhost or LAN targets.
+                        <p className="mcp-showcase-step-desc">
+                            Auto-detect installed clients and register <code>swazz-engine mcp</code>.
                         </p>
                         <div className="mcp-step-code-block">
                             <div className="code-header">
-                                <span>Auto-Register</span>
+                                <span>Default (Public / Staging APIs)</span>
                                 <button
                                     type="button"
                                     className="deploy-copy-btn"
-                                    onClick={() => handleCopy(MCP_INSTALL_STEP2_CMD, 'mcp-step-2')}
+                                    aria-label="Copy default MCP install command"
+                                    onClick={() => handleCopy(MCP_INSTALL_STEP2_DEFAULT_CMD, 'mcp-step-2-default')}
                                 >
-                                    {copiedStates['mcp-step-2'] ? 'Copied!' : 'Copy command'}
+                                    {copiedStates['mcp-step-2-default'] ? 'Copied!' : 'Copy command'}
                                 </button>
                             </div>
-                            <pre className="code-terminal mcp-step-code"><HighlightedCode code={MCP_INSTALL_STEP2_CMD} language="bash" /></pre>
+                            <pre className="code-terminal mcp-step-code"><HighlightedCode code={MCP_INSTALL_STEP2_DEFAULT_CMD} language="bash" /></pre>
                         </div>
+                        <div className="mcp-step-code-block">
+                            <div className="code-header">
+                                <span>Localhost / LAN Only</span>
+                                <button
+                                    type="button"
+                                    className="deploy-copy-btn"
+                                    aria-label="Copy local-network MCP install command"
+                                    onClick={() => handleCopy(MCP_INSTALL_STEP2_PRIVATE_CMD, 'mcp-step-2-private')}
+                                >
+                                    {copiedStates['mcp-step-2-private'] ? 'Copied!' : 'Copy command'}
+                                </button>
+                            </div>
+                            <pre className="code-terminal mcp-step-code"><HighlightedCode code={MCP_INSTALL_STEP2_PRIVATE_CMD} language="bash" /></pre>
+                        </div>
+                        <p className="mcp-step-risk-note">
+                            <code>--allow-private-ips</code> disables SSRF protection for localhost and private LAN ranges — omit it when scanning public APIs.
+                        </p>
                         <p className="mcp-step-note">
-                            Preview changes with <code>--dry-run</code>, inspect with <code>swazz-engine mcp status</code>, or remove with <code>swazz-engine mcp uninstall</code>.
+                            Restart your AI client (if already running) to pick up the new MCP server. Preview changes with <code>--dry-run</code>, inspect with <code>swazz-engine mcp status</code>, or remove with <code>swazz-engine mcp uninstall</code>.
                         </p>
                     </article>
 
@@ -1174,7 +1199,7 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                             <span className="mcp-step-badge">Step 3</span>
                             <h3>Ask Your Assistant</h3>
                         </div>
-                        <p className="mcp-step-desc">
+                        <p className="mcp-showcase-step-desc">
                             Start a scan, inspect high-severity findings, or diff against a previous run in plain English.
                         </p>
                         <div className="mcp-prompt-list">
@@ -1191,6 +1216,9 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                                 </div>
                             ))}
                         </div>
+                        <p className="mcp-step-note">
+                            Relative paths like <code>./openapi.yaml</code> resolve from your project folder; in Claude Desktop, pass an absolute file path instead.
+                        </p>
                     </article>
                 </div>
 
@@ -1281,14 +1309,12 @@ export function LandingShowcase({ onActionClick, actionText, showPricing = true 
                                     <button 
                                         type="button"
                                         className="deploy-copy-btn" 
-                                        onClick={() => handleCopy(`curl -sSfL https://raw.githubusercontent.com/SecH0us3/swazz/main/install.sh | sh && swazz scan --spec https://petstore.swagger.io/v2/swagger.json`, 'cli-start')}
+                                        onClick={() => handleCopy(CLI_QUICKSTART_CMD, 'cli-start')}
                                     >
                                         {copiedStates['cli-start'] ? 'Copied!' : 'Copy'}
                                     </button>
                                 </div>
-                                <pre className="code-terminal"><HighlightedCode code={`# Install Swazz native CLI engine and start instant scan against any OpenAPI URL
-curl -sSfL https://raw.githubusercontent.com/SecH0us3/swazz/main/install.sh | sh
-swazz scan --spec https://petstore.swagger.io/v2/swagger.json`} language="bash" /></pre>
+                                <pre className="code-terminal"><HighlightedCode code={`# Install Swazz CLI via Homebrew and run a scan with your config\n${CLI_QUICKSTART_CMD}`} language="bash" /></pre>
                             </div>
                         )}
                         {activeDeploymentTab === 'mcp' && (
@@ -1303,7 +1329,7 @@ swazz scan --spec https://petstore.swagger.io/v2/swagger.json`} language="bash" 
                                         {copiedStates['mcp-deploy'] ? 'Copied!' : 'Copy'}
                                     </button>
                                 </div>
-                                <pre className="code-terminal"><HighlightedCode code={`# Install Swazz CLI, register local MCP server for localhost/LAN, and verify\n${MCP_DEPLOY_CMD}`} language="bash" /></pre>
+                                <pre className="code-terminal"><HighlightedCode code={`# Install Swazz CLI, register local MCP server (add --allow-private-ips only for localhost/LAN), and verify\n${MCP_DEPLOY_CMD}`} language="bash" /></pre>
                             </div>
                         )}
                         {activeDeploymentTab === 'docker' && (

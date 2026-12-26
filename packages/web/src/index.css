@@ -9701,6 +9701,13 @@ kbd {
     color: var(--text-muted);
 }
 
+.mcp-local-risk-note {
+    margin: 2px 0 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--color-warning);
+}
+
 .mcp-cloud-section {
     border-top: 1px solid var(--border-default);
     padding-top: 20px;
