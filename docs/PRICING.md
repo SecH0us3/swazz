@@ -36,6 +36,7 @@ Under our **Additional Use Grant**, you are granted full permission to run Swazz
 | **Scan Volume & Fuzzing Runs** | ✅ **Unlimited** (no time/scan caps) | ✅ **Unlimited** |
 | **Max Annual Gross Revenue** | Under $1,000,000 USD | Unlimited |
 | **Self-Hosted Engine & Local CLI** | ✅ Included | ✅ Included |
+| **Local MCP Server (`swazz-engine mcp`) & SQLite History** | ✅ Included (Free) | ✅ Included |
 | **OpenAPI, HAR, SOAP & GraphQL Fuzzing** | ✅ Included | ✅ Included |
 | **Max Fuzzer Concurrency** | 5 parallel workers | Up to 1,000 workers |
 | **Export Formats** | JSON | JSON, SARIF, HTML, MD, JUnit |

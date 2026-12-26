@@ -165,6 +165,8 @@ func main() {
 	case "start":
 		printBSLBanner()
 		runCLI(os.Args[2:])
+	case "mcp":
+		runMCPServer(os.Args[2:])
 	case "spider":
 		runSpiderCLI(os.Args[2:])
 	case "wizard":
@@ -232,6 +234,7 @@ func printHelp() {
 	fmt.Println("Usage:")
 	fmt.Println("  swazz-engine run-agent [options]  Start headless runner connected to Cloudflare Coordinator")
 	fmt.Println("  swazz-engine start [options]      Start a CLI fuzzing run using config (Local offline mode)")
+	fmt.Println("  swazz-engine mcp [options]        Start local stdio MCP server with SQLite run storage (Free)")
 	fmt.Println("  swazz-engine spider <url> [opts]  Headless browser crawler & CDP interception sniffer")
 	fmt.Println("  swazz-engine wizard               Interactive setup to generate swazz.config.json")
 	fmt.Println("  swazz-engine discover [options]   Discover API services running in a Kubernetes cluster")
@@ -275,6 +278,13 @@ func printHelp() {
 	fmt.Println("  --debug                      Enable debug logging for all HTTP interactions")
 	fmt.Println("  --disable-telemetry          Disable reporting anonymous global scan count telemetry")
 	fmt.Println("  --no-auto-chain              Disable automatic request chaining DAG and live ID pooling")
+	fmt.Println()
+	fmt.Println("Options for 'mcp':")
+	fmt.Println("  --db <path>                  SQLite database path (default: ~/.swazz/mcp-runs.db, or :memory:)")
+	fmt.Println("  --allow-private-ips          Allow scanning private/loopback IP addresses (default: false)")
+	fmt.Println("  --max-concurrent-scans <n>   Maximum concurrent scans (default: 2, max: 4)")
+	fmt.Println("  --max-body-bytes <n>         Maximum stored/returned body bytes per item (default: 16384, max: 65536)")
+	fmt.Println("  --log-level <level>          Log level: debug, info, warn, error (default: info)")
 	fmt.Println()
 	fmt.Println("Examples:")
 	fmt.Println("  swazz-engine wizard")

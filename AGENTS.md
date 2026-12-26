@@ -191,11 +191,12 @@ graph TD
 ### Backend Commands (in `packages/container`)
 - `go run main.go run-agent --coordinator <ws-url> --token <token>`: Join the coordinator as a runner agent.
 - `go run main.go start --config <path>`: Run the fuzzer in CLI mode.
+- `go run main.go mcp [--allow-private-ips]`: Run the free local stdio MCP server with SQLite storage.
 - `go test ./...`: Run all backend tests.
 
 ## 📁 Directory Structure
 - `packages/container/main.go`: CLI and runner-agent entrypoint (`start`, `run-agent`).
-- `packages/container/internal/`: Core Go packages (`agent`, `analyzer`, `autochain`, `bola`, `crawler`, `generator`, `graphql`, `grpc`, `har`, `mcp`, `oob`, `openredirect`, `output`, `privilege`, `redact`, `runner`, `safenet`, `security`, `swagger`, `triage`, `wafcheck`, `ws`, etc.).
+- `packages/container/internal/`: Core Go packages (`agent`, `analyzer`, `autochain`, `bola`, `crawler`, `generator`, `graphql`, `grpc`, `har`, `mcp`, `mcpserver`, `oob`, `openredirect`, `output`, `privilege`, `redact`, `runner`, `safenet`, `security`, `swagger`, `triage`, `wafcheck`, `ws`, etc.).
 - `packages/web/src/`: React 19 UI (`components/`, `hooks/`, `services/`, `store/`, `utils/`).
 - `packages/edge/`: Cloudflare Worker + Durable Object coordinator + D1 migrations.
 - `packages/extension/`: Chrome MV3 extension (`src/`, `tests/`, `build-zip.mjs`).

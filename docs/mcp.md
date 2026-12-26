@@ -4,7 +4,65 @@ Swazz supports the [Model Context Protocol (MCP)](https://modelcontextprotocol.i
 
 ---
 
-## Architecture Overview
+## Local Standalone Engine MCP (`swazz-engine mcp`) {#local-engine-mcp}
+
+`swazz-engine mcp` runs a **100% free, offline-capable** Model Context Protocol (MCP) server directly inside the Go `swazz-engine` binary over `stdin`/`stdout` (newline-delimited JSON-RPC 2.0), backed by a local pure-Go SQLite database (`~/.swazz/mcp-runs.db`). No `SWAZZ_LICENSE_KEY`, no Swazz Cloud account, and no external telemetry are required or used.
+
+```mermaid
+flowchart LR
+    Client["AI Assistant (Claude / Cursor / Antigravity)"] <-->|"stdin/stdout JSON-RPC 2.0"| Server["swazz-engine mcp"]
+    Server <-->|"WAL SQLite (0600)"| DB[("~/.swazz/mcp-runs.db")]
+    Server -->|"SSRF-guarded HTTP/WS/gRPC"| Target["Target API"]
+```
+
+### CLI Flags
+
+```bash
+swazz-engine mcp [options]
+```
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--db <path>` | `~/.swazz/mcp-runs.db` | SQLite database path (supports `:memory:` for ephemeral/test runs). |
+| `--allow-private-ips` | `false` | Allow scanning private/loopback IP addresses. **CLI-only** (never accepted from MCP tool arguments). |
+| `--max-concurrent-scans` | `2` | Maximum parallel fuzzing runs (`1..4`). |
+| `--max-body-bytes` | `16384` | Maximum stored/returned body bytes per item (`256..65536`). |
+| `--log-level` | `info` | Log level (`debug`, `info`, `warn`, `error`); all logs go to `stderr` with ANSI colors disabled. |
+
+### Progressive-Disclosure Tools
+
+Tools are designed to keep AI context windows small: overview tools return aggregates and short previews (`<= 200` chars) without HTTP bodies, while detail tools enforce `max_body_bytes` (default `4096`, max `16384`) and mark target payloads with `"untrusted_target_data": true`.
+
+- `swazz_scan_start`: Start a scan from `target_url`, `swagger_url`, `config_path`, or inline `endpoints`. Rejects `allow_private_ips` in tool arguments and rejects `config_path` files containing `mcp_server.type == "stdio"`.
+- `swazz_scan_status`: Poll live or final run status, request counts, and progress.
+- `swazz_scan_stop`: Gracefully stop an active scan and persist partial results.
+- `swazz_runs_list`: List stored scan runs newest-first (no HTTP bodies).
+- `swazz_run_summary`: Aggregate severity counts, top rules, top endpoints, and status distribution (no HTTP bodies).
+- `swazz_findings_list`: Paginated findings with short `evidence_preview` (no full bodies).
+- `swazz_finding_get`: Detailed finding inspection with capped/sanitized payload and response body.
+- `swazz_exchanges_query`: Filter stored exchanges by status, method, endpoint, or anomalies (previews only).
+- `swazz_exchange_get`: Detailed exchange inspection with redacted headers and capped/sanitized bodies.
+- `swazz_runs_diff`: Compare two runs (`base_run_id` vs `target_run_id`) for new, fixed, and unchanged finding groups.
+
+### Client Configuration Example (Claude Desktop / Cursor / Antigravity)
+
+```json
+{
+  "mcpServers": {
+    "swazz-local": {
+      "command": "swazz-engine",
+      "args": ["mcp", "--allow-private-ips"]
+    }
+  }
+}
+```
+
+> [!NOTE]
+> Omit `--allow-private-ips` when scanning external/public targets so SSRF protection remains strictly enabled.
+
+---
+
+## Architecture Overview (Cloud & Local RAG)
 
 Swazz MCP runs in a hybrid structure consisting of:
 1. **Local RAG Server (`packages/rag`)**: Serves local repository semantic searches and files outlines directly.
