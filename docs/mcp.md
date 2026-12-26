@@ -83,7 +83,7 @@ Supported `--client` values: `claude-code`, `claude-desktop`, `cursor`, `antigra
 
 | Flag | Commands | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--client <name>` | `install`, `uninstall`, `status` | `auto` (`all` for `status`) | Target client ID, `auto`, or `all`. |
+| `--client <name>` | `install`, `uninstall`, `status` | `auto` (`all` for `status`) | Target client ID, `auto`, or `all` (creates configs for all 7 clients even if not installed). |
 | `--scope <scope>` | `install`, `uninstall`, `status` | `user` (`all` for `status`) | Config scope: `user`, `project`, or `all` (`status` only). |
 | `--name <name>` | `install`, `uninstall`, `status` | `swazz` | Server entry name (`^[a-zA-Z0-9_-]{1,64}$`). |
 | `--allow-private-ips` | `install` | `false` | Add `--allow-private-ips` to the configured server `args`. |

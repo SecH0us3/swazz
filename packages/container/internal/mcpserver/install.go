@@ -498,11 +498,16 @@ func isSwazzEntry(entry ServerEntry, expectedCmd string) bool {
 		return false
 	}
 	base := baseNameAnyOS(entry.Command)
-	if strings.HasPrefix(base, "swazz-engine") {
+	if strings.HasPrefix(strings.ToLower(base), "swazz") {
 		return true
 	}
-	if expectedCmd != "" && (entry.Command == expectedCmd || base == baseNameAnyOS(expectedCmd)) {
+	if expectedCmd != "" && (entry.Command == expectedCmd || strings.EqualFold(base, baseNameAnyOS(expectedCmd))) {
 		return true
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		if entry.Command == exe || strings.EqualFold(base, baseNameAnyOS(exe)) {
+			return true
+		}
 	}
 	return false
 }
@@ -1042,6 +1047,16 @@ func marshalJSONPretty(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func marshalJSONRawNoEscape(v any) (json.RawMessage, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), nil
+}
+
 func parseJSONRootAndServers(data []byte, rootKey string) (map[string]json.RawMessage, map[string]json.RawMessage, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return make(map[string]json.RawMessage), make(map[string]json.RawMessage), nil
@@ -1084,14 +1099,20 @@ func upsertJSONConfig(data []byte, exists bool, rootKey, name string, entry Serv
 			}
 			var existing ServerEntry
 			if err := json.Unmarshal(existingRaw, &existing); err == nil {
-				if !force && !isSwazzEntry(existing, entry.Command) {
-					return nil, false, true, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to overwrite", name)
-				}
-				if entriesEqual(existing, entry) {
+				if !isSwazzEntry(existing, entry.Command) {
+					if !force {
+						return nil, false, true, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to overwrite", name)
+					}
+					// Foreign entry with --force: write from scratch instead of mixing url/headers/env.
+					entryObj = nil
+				} else if entriesEqual(existing, entry) {
 					return nil, false, true, nil
 				}
-			} else if !force {
-				return nil, false, true, fmt.Errorf("existing entry %q has unexpected format; pass --force to overwrite", name)
+			} else {
+				if !force {
+					return nil, false, true, fmt.Errorf("existing entry %q has unexpected format; pass --force to overwrite", name)
+				}
+				entryObj = nil
 			}
 		}
 	} else {
@@ -1103,34 +1124,34 @@ func upsertJSONConfig(data []byte, exists bool, rootKey, name string, entry Serv
 		entryObj = make(map[string]json.RawMessage)
 	}
 	if entry.Type != "" {
-		b, err := json.Marshal(entry.Type)
+		b, err := marshalJSONRawNoEscape(entry.Type)
 		if err != nil {
 			return nil, false, hadEntry, err
 		}
 		entryObj["type"] = b
 	}
-	cmdBytes, err := json.Marshal(entry.Command)
+	cmdBytes, err := marshalJSONRawNoEscape(entry.Command)
 	if err != nil {
 		return nil, false, hadEntry, err
 	}
 	entryObj["command"] = cmdBytes
-	argsBytes, err := json.Marshal(entry.Args)
+	argsBytes, err := marshalJSONRawNoEscape(entry.Args)
 	if err != nil {
 		return nil, false, hadEntry, err
 	}
 	entryObj["args"] = argsBytes
 
-	mergedEntryBytes, err := json.Marshal(entryObj)
+	mergedEntryBytes, err := marshalJSONRawNoEscape(entryObj)
 	if err != nil {
 		return nil, false, hadEntry, err
 	}
-	servers[name] = json.RawMessage(mergedEntryBytes)
+	servers[name] = mergedEntryBytes
 
-	serversBytes, err := json.Marshal(servers)
+	serversBytes, err := marshalJSONRawNoEscape(servers)
 	if err != nil {
 		return nil, false, hadEntry, err
 	}
-	root[rootKey] = json.RawMessage(serversBytes)
+	root[rootKey] = serversBytes
 
 	out, err := marshalJSONPretty(root)
 	if err != nil {
@@ -1156,11 +1177,11 @@ func deleteJSONConfig(data []byte, rootKey, name string, force bool) ([]byte, bo
 	}
 	delete(servers, name)
 
-	serversBytes, err := json.Marshal(servers)
+	serversBytes, err := marshalJSONRawNoEscape(servers)
 	if err != nil {
 		return nil, false, err
 	}
-	root[rootKey] = json.RawMessage(serversBytes)
+	root[rootKey] = serversBytes
 
 	out, err := marshalJSONPretty(root)
 	if err != nil {
@@ -1581,13 +1602,17 @@ func splitTOMLDottedKey(s string) []string {
 	return parts
 }
 
-func splitLinesPreserve(data []byte) []string {
+func splitLinesPreserve(data []byte) ([]string, string) {
 	if len(data) == 0 {
-		return nil
+		return nil, "\n"
+	}
+	lineEnding := "\n"
+	if bytes.Contains(data, []byte("\r\n")) {
+		lineEnding = "\r\n"
 	}
 	s := strings.ReplaceAll(string(data), "\r\n", "\n")
 	s = strings.TrimSuffix(s, "\n")
-	return strings.Split(s, "\n")
+	return strings.Split(s, "\n"), lineEnding
 }
 
 func findTOMLSectionBounds(lines []string, headers []tomlHeader, name string) (start, end int, found bool) {
@@ -1777,16 +1802,19 @@ func upsertTOMLConfig(data []byte, exists bool, name string, entry ServerEntry, 
 	if err != nil {
 		return nil, false, hadEntry, err
 	}
+	isForeign := false
 	if hadEntry {
-		if !force && !isSwazzEntry(existingEntry, entry.Command) {
-			return nil, false, true, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to overwrite", name)
-		}
-		if entriesEqual(existingEntry, entry) {
+		isForeign = !isSwazzEntry(existingEntry, entry.Command)
+		if isForeign {
+			if !force {
+				return nil, false, true, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to overwrite", name)
+			}
+		} else if entriesEqual(existingEntry, entry) {
 			return nil, false, true, nil
 		}
 	}
 
-	lines := splitLinesPreserve(data)
+	lines, lineEnding := splitLinesPreserve(data)
 	headers := scanTOMLHeaders(lines)
 	start, end, found := findTOMLSectionBounds(lines, headers, name)
 
@@ -1798,7 +1826,15 @@ func upsertTOMLConfig(data []byte, exists bool, name string, entry ServerEntry, 
 	}
 
 	var outLines []string
-	if found {
+	if found && isForeign {
+		// Foreign entry with --force: remove old section + subtables and write a fresh swazz section.
+		stripped := removeTOMLSectionSpans(lines, headers, name)
+		outLines = append(outLines, stripped...)
+		if len(outLines) > 0 && strings.TrimSpace(outLines[len(outLines)-1]) != "" {
+			outLines = append(outLines, "")
+		}
+		outLines = append(outLines, newSection...)
+	} else if found {
 		outLines = append(outLines, lines[:start+1]...)
 		updatedBody := updateTOMLSectionLines(lines[start+1:end], entry)
 		outLines = append(outLines, updatedBody...)
@@ -1817,33 +1853,14 @@ func upsertTOMLConfig(data []byte, exists bool, name string, entry ServerEntry, 
 		outLines = append(outLines, newSection...)
 	}
 
-	out := []byte(strings.Join(outLines, "\n") + "\n")
+	out := []byte(strings.Join(outLines, lineEnding) + lineEnding)
 	if err := verifyTOMLStructuralPreservation(data, out, name); err != nil {
 		return nil, false, hadEntry, err
 	}
 	return out, true, hadEntry, nil
 }
 
-func deleteTOMLConfig(data []byte, name string, force bool) ([]byte, bool, error) {
-	beforeDoc, err := parseTOMLSafe(data)
-	if err != nil {
-		return nil, false, err
-	}
-	existingEntry, hadEntry, err := extractTOMLServerEntry(beforeDoc, name)
-	if err != nil {
-		return nil, false, err
-	}
-	if !hadEntry {
-		return nil, false, nil
-	}
-	if !force && !isSwazzEntry(existingEntry, "") {
-		return nil, false, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to remove", name)
-	}
-
-	lines := splitLinesPreserve(data)
-	headers := scanTOMLHeaders(lines)
-
-	// Collect all ranges [start, end) matching mcp_servers.<name> or any subtable mcp_servers.<name>.*
+func removeTOMLSectionSpans(lines []string, headers []tomlHeader, name string) []string {
 	type span struct{ start, end int }
 	var spans []span
 	i := 0
@@ -1873,11 +1890,9 @@ func deleteTOMLConfig(data []byte, name string, force bool) ([]byte, bool, error
 		}
 		i++
 	}
-
 	if len(spans) == 0 {
-		return nil, false, fmt.Errorf("mcp_servers.%s is defined via an inline table or dotted key; please remove it manually", name)
+		return nil
 	}
-
 	var outLines []string
 	cursor := 0
 	for _, sp := range spans {
@@ -1885,16 +1900,51 @@ func deleteTOMLConfig(data []byte, name string, force bool) ([]byte, bool, error
 		cursor = sp.end
 	}
 	outLines = append(outLines, lines[cursor:]...)
-
 	for len(outLines) > 0 && strings.TrimSpace(outLines[len(outLines)-1]) == "" {
 		outLines = outLines[:len(outLines)-1]
+	}
+	return outLines
+}
+
+func deleteTOMLConfig(data []byte, name string, force bool) ([]byte, bool, error) {
+	beforeDoc, err := parseTOMLSafe(data)
+	if err != nil {
+		return nil, false, err
+	}
+	existingEntry, hadEntry, err := extractTOMLServerEntry(beforeDoc, name)
+	if err != nil {
+		return nil, false, err
+	}
+	if !hadEntry {
+		return nil, false, nil
+	}
+	if !force && !isSwazzEntry(existingEntry, "") {
+		return nil, false, fmt.Errorf("existing entry %q does not appear to be swazz-engine; pass --force to remove", name)
+	}
+
+	lines, lineEnding := splitLinesPreserve(data)
+	headers := scanTOMLHeaders(lines)
+	outLines := removeTOMLSectionSpans(lines, headers, name)
+	if outLines == nil && len(lines) > 0 {
+		// Check if any header matched at all (if all lines were removed, outLines can be empty slice, not nil,
+		// unless no header matched).
+		matched := false
+		for _, h := range headers {
+			if h.valid && matchMCPServersPrefix(h.parts, name) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, false, fmt.Errorf("mcp_servers.%s is defined via an inline table or dotted key; please remove it manually", name)
+		}
 	}
 
 	var out []byte
 	if len(outLines) == 0 {
 		out = []byte("")
 	} else {
-		out = []byte(strings.Join(outLines, "\n") + "\n")
+		out = []byte(strings.Join(outLines, lineEnding) + lineEnding)
 	}
 
 	if err := verifyTOMLStructuralPreservation(data, out, name); err != nil {

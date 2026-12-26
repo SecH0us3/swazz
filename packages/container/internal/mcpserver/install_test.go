@@ -738,3 +738,111 @@ func TestEnvOverridesAndRelativePaths(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, filepath.IsAbs(resRel[0].Entry.Command))
 }
+
+func TestWorthFixingRound2Cases(t *testing.T) {
+	t.Run("W1_force_overwrite_foreign_url_server_json_does_not_mix_fields", func(t *testing.T) {
+		env, home, _ := testEnv(t, "darwin")
+		cfgPath := filepath.Join(home, ".claude.json")
+		initial := `{
+  "mcpServers": {
+    "gh": {
+      "url": "https://example.com/mcp?a=1&b=2",
+      "headers": {"Authorization": "Bearer secret"},
+      "env": {"KEEP_NOT": "should_be_removed"}
+    },
+    "other": {
+      "url": "https://other.example.com/mcp?x=1&y=<tag>"
+    }
+  }
+}`
+		require.NoError(t, os.WriteFile(cfgPath, []byte(initial), 0600))
+
+		res, err := Install(env, InstallOptions{
+			Client:  "claude-code",
+			Scope:   ScopeUser,
+			Name:    "gh",
+			Command: "/usr/local/bin/swazz-engine",
+			Force:   true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "updated", res[0].Status)
+
+		raw, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		rawStr := string(raw)
+		assert.NotContains(t, rawStr, "https://example.com/mcp")
+		assert.NotContains(t, rawStr, "Authorization")
+		assert.NotContains(t, rawStr, "KEEP_NOT")
+		// NIT: & and < in other servers must not be HTML-escaped.
+		assert.Contains(t, rawStr, "https://other.example.com/mcp?x=1&y=<tag>")
+	})
+
+	t.Run("W1_force_overwrite_foreign_url_server_toml_removes_subtables", func(t *testing.T) {
+		env, home, _ := testEnv(t, "linux")
+		codexDir := filepath.Join(home, ".codex")
+		require.NoError(t, os.MkdirAll(codexDir, 0700))
+		cfgPath := filepath.Join(codexDir, "config.toml")
+
+		initial := `[mcp_servers.gh]
+url = "https://example.com/mcp"
+bearer_token_env_var = "GH_TOKEN"
+
+[mcp_servers.gh.http_headers]
+X-Custom = "1"
+
+[features]
+sandbox = true
+`
+		require.NoError(t, os.WriteFile(cfgPath, []byte(initial), 0600))
+
+		res, err := Install(env, InstallOptions{
+			Client:  "codex",
+			Scope:   ScopeUser,
+			Name:    "gh",
+			Command: "/usr/local/bin/swazz-engine",
+			Force:   true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "updated", res[0].Status)
+
+		raw, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		rawStr := string(raw)
+		assert.NotContains(t, rawStr, "https://example.com/mcp")
+		assert.NotContains(t, rawStr, "GH_TOKEN")
+		assert.NotContains(t, rawStr, "mcp_servers.gh.http_headers")
+		assert.Contains(t, rawStr, `[features]`)
+		assert.Contains(t, rawStr, `command = "/usr/local/bin/swazz-engine"`)
+	})
+
+	t.Run("W2_crlf_toml_with_multiline_string_preserved", func(t *testing.T) {
+		env, home, _ := testEnv(t, "windows")
+		codexDir := filepath.Join(home, ".codex")
+		require.NoError(t, os.MkdirAll(codexDir, 0700))
+		cfgPath := filepath.Join(codexDir, "config.toml")
+
+		initial := "prompt = \"\"\"\r\nline1\r\nline2\r\n\"\"\"\r\n\r\n[tui]\r\ntheme = \"dark\"\r\n"
+		require.NoError(t, os.WriteFile(cfgPath, []byte(initial), 0600))
+
+		res, err := Install(env, InstallOptions{
+			Client:  "codex",
+			Scope:   ScopeUser,
+			Name:    "swazz",
+			Command: `C:\Program Files\Swazz\swazz-engine.exe`,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "installed", res[0].Status)
+
+		raw, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), "\r\n")
+		assert.NotContains(t, strings.ReplaceAll(string(raw), "\r\n", ""), "\n")
+	})
+
+	t.Run("W3_isSwazzEntry_recognizes_swazz_prefix_case_insensitively", func(t *testing.T) {
+		assert.True(t, isSwazzEntry(ServerEntry{Command: "/opt/bin/swazz", Args: []string{"mcp"}}, ""))
+		assert.True(t, isSwazzEntry(ServerEntry{Command: `C:\bin\SWAZZ-Custom.exe`, Args: []string{"mcp", "--allow-private-ips"}}, ""))
+		assert.False(t, isSwazzEntry(ServerEntry{Command: "/opt/bin/swazz", Args: []string{"start"}}, ""))
+		assert.False(t, isSwazzEntry(ServerEntry{Command: "npx", Args: []string{"mcp"}}, ""))
+	})
+}
