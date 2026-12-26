@@ -301,8 +301,10 @@ jobs:
             ### Homebrew (macOS & Linux)
             ```bash
             brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+            brew trust --formula sech0us3/swazz/swazz
             brew install swazz
             ```
+            Homebrew requires explicit trust for third-party taps (Tap Trust) before installing formulas from them. To trust the entire tap instead of just the `swazz` formula, run `brew trust sech0us3/swazz` in place of `brew trust --formula sech0us3/swazz/swazz`.
 
             ## Docker Images
 

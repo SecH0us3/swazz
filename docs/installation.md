@@ -10,7 +10,7 @@ Pick the way that matches what you need:
 | :--- | :--- | :--- |
 | Try it in the browser | Sign up at [swazz.secmy.app](https://swazz.secmy.app) and connect a runner from **Project Settings → Active Runners** | Docker, for your own runner |
 | Scan from an AI assistant | Install the CLI, then run `swazz-engine mcp install` ([Local MCP Server](./mcp.md#local-engine-mcp)) | Homebrew or release binary (no API key) |
-| Install the CLI via Homebrew | `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz` ([Homebrew](#homebrew-macos--linux)) | Homebrew (macOS / Linux) |
+| Install the CLI via Homebrew | `brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew trust --formula sech0us3/swazz/swazz && brew install swazz` ([Homebrew](#homebrew-macos--linux)) | Homebrew (macOS / Linux) |
 | Scan from a terminal or CI | Download a binary from [Releases](https://github.com/SecH0us3/swazz/releases) or use the `ghcr.io/sech0us3/swazz-cli` image ([CLI Mode](#cli-mode-backend-only)) | nothing else |
 | Self-host the whole stack | Follow this page, then [Deployment](./deployment.md) for production | Go, Node.js |
 
@@ -106,8 +106,11 @@ On macOS (Apple Silicon / Intel) and Linux (`amd64` / `arm64`), you can install 
 
 ```bash
 brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz
+brew trust --formula sech0us3/swazz/swazz
 brew install swazz
 ```
+
+Homebrew requires explicit trust for third-party taps (Tap Trust) before installing formulas from them. To trust the entire tap instead of just the `swazz` formula, run `brew trust sech0us3/swazz` in place of `brew trust --formula sech0us3/swazz/swazz`.
 
 To upgrade to a newer release:
 

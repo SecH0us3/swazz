@@ -401,6 +401,10 @@ describe('LandingShowcase Component', () => {
         expect(screen.getByText('Scan APIs Directly From Your AI Assistant')).toBeDefined();
         expect(screen.getByText(/100% free \(Community Edition\)/i)).toBeDefined();
         expect(screen.getByText(/~\/\.swazz\/mcp-runs\.db/)).toBeDefined();
+        expect(mcpSection?.textContent).toContain('brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz');
+        expect(mcpSection?.textContent).toContain('brew trust --formula sech0us3/swazz/swazz');
+        expect(mcpSection?.textContent).toContain('brew install swazz');
+        expect(mcpSection?.textContent).toContain('brew trust sech0us3/swazz');
         expect(mcpSection?.textContent).toContain('swazz-engine mcp install');
         expect(mcpSection?.textContent).toContain('swazz-engine mcp install --allow-private-ips');
         expect(mcpSection?.textContent).toContain('disables SSRF protection for localhost, private LAN, and cloud metadata ranges');
@@ -433,6 +437,12 @@ describe('LandingShowcase Component', () => {
         expect(footerMcpLink).toHaveAttribute('target', '_blank');
         expect(footerMcpLink).toHaveAttribute('rel', 'noopener noreferrer');
 
+        const brewInstallCopyBtn = screen.getByRole('button', { name: 'Copy command' });
+        fireEvent.click(brewInstallCopyBtn);
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz\nbrew trust --formula sech0us3/swazz/swazz\nbrew install swazz'
+        );
+
         const defaultInstallCopyBtn = screen.getByRole('button', { name: 'Copy default MCP install command' });
         fireEvent.click(defaultInstallCopyBtn);
         expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('swazz-engine mcp install');
@@ -454,7 +464,7 @@ describe('LandingShowcase Component', () => {
 
         expect(screen.getByText(/Install Native Go Scanner & Run Instant Scan/i)).toBeDefined();
         const solutionsSection = document.getElementById('solutions');
-        expect(solutionsSection?.textContent).toContain('brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz');
+        expect(solutionsSection?.textContent).toContain('brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew trust --formula sech0us3/swazz/swazz && brew install swazz');
         expect(solutionsSection?.textContent).toContain('swazz-engine wizard');
         expect(solutionsSection?.textContent).toContain('swazz-engine start --config swazz.config.json');
         expect(solutionsSection?.textContent).not.toContain('install.sh');
@@ -462,7 +472,7 @@ describe('LandingShowcase Component', () => {
 
         fireEvent.click(screen.getByText('Copy'));
         expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew install swazz\nswazz-engine wizard\nswazz-engine start --config swazz.config.json'
+            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz && brew trust --formula sech0us3/swazz/swazz && brew install swazz\nswazz-engine wizard\nswazz-engine start --config swazz.config.json'
         );
     });
 
@@ -479,7 +489,7 @@ describe('LandingShowcase Component', () => {
 
         fireEvent.click(screen.getByText('Copy'));
         expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz\nbrew install swazz\nswazz-engine mcp install\nswazz-engine mcp status'
+            'brew tap SecH0us3/swazz https://github.com/SecH0us3/swazz\nbrew trust --formula sech0us3/swazz/swazz\nbrew install swazz\nswazz-engine mcp install\nswazz-engine mcp status'
         );
         expect(navigator.clipboard.writeText).not.toHaveBeenCalledWith(
             expect.stringContaining('--allow-private-ips')
